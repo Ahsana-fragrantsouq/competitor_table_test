@@ -1239,12 +1239,19 @@ def use_new_prices(conn, cur):
     Makes / refreshes the view, then lets THIS request read 'competitor_table' from schema pricing.
     Any problem -> False and the page simply shows the old prices (never breaks the page)."""
     global _page_view_columns
-    if not PAGE_READS_NEW_PRICES or db_name() == PRODUCTION_DB:
+    # 2026-11-30 (user: "commit and push" after no [NEWDB-PAGE] line showed in the Render log): every page load now
+    # writes ONE line saying whether the page uses the new prices, or why not.
+    if not PAGE_READS_NEW_PRICES:
+        log("[NEWDB-PAGE] page shows the OLD prices: switch PAGE_READS_NEW_PRICES is off")
+        return False
+    if db_name() == PRODUCTION_DB:
+        log("[NEWDB-PAGE] page shows the OLD prices: this is the production database")
         return False
     try:
         cur.execute("SELECT to_regclass('pricing.v_suggested_price') IS NOT NULL AS ok")
         r = cur.fetchone()
         if not (r["ok"] if isinstance(r, dict) else r[0]):        # new tables not made on this database
+            log(f"[NEWDB-PAGE] page shows the OLD prices: pricing.v_suggested_price not found in {db_name()}")
             return False
         cur.execute("""SELECT column_name AS c FROM information_schema.columns
                        WHERE table_schema = 'public' AND table_name = 'competitor_table' ORDER BY ordinal_position""")
@@ -1260,6 +1267,7 @@ def use_new_prices(conn, cur):
             _page_view_columns = cols
             log(f"[NEWDB-PAGE] view pricing.competitor_table made ({len(cols)} columns of the old table)")
         cur.execute("SET LOCAL search_path = pricing, public")
+        log("[NEWDB-PAGE] page uses the NEW prices (pricing.competitor_table)")
         return True
     except Exception as ex:
         conn.rollback()
