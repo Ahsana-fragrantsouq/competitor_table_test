@@ -299,7 +299,10 @@ def read_item_master(cur):
         r = dict(zip(IM_COLS, r))
         if r["fi_record_id"] in deleted:
             skipped["deleted_with_item_master_delete"] += 1
-        elif JUNK in (text(r["sku"]), text(r["barcode"]), text(r["fi_record_id"])):
+        # 2026-11-30 (user: "make the junk fix"): only the junk RECORD (its SKU is 085715166586) is skipped. Before,
+        # every product with barcode 085715166586 was skipped too - but that is the real barcode of ACF1007
+        # (A&F First Instinct Together 50 ml, on Shopify with stock).
+        elif text(r["sku"]) == JUNK or text(r["fi_record_id"]) == JUNK:
             skipped["junk_record"] += 1
         else:
             out.append(r)
