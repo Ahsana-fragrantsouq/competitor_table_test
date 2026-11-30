@@ -153,23 +153,6 @@ def new_load(cur, bid=None, q=None):
     return rows
 
 
-def free_sku(cur, sku, bid):
-    """Airtable load: SKU for bundle bid. Taken by another bundle -> keep bid's own "-n" SKU, else next free "-n"."""
-    cur.execute("SELECT id, sku FROM sales.bundles WHERE upper(sku) = upper(%s) OR upper(sku) LIKE upper(%s) || '-%%'",
-                (sku, sku))
-    found = cur.fetchall()
-    for r in found:
-        if bid is not None and r["id"] == bid:              # this bundle already has the SKU or its "-n" form
-            return r["sku"]
-    taken = {r["sku"].upper() for r in found}
-    if sku.upper() not in taken:
-        return sku
-    n = 2
-    while f"{sku}-{n}".upper() in taken:
-        n += 1
-    return f"{sku}-{n}"
-
-
 def new_write(cur, bid, fields, items, user):
     """Save one bundle in the new tables. fields = sales.bundles column -> value; items = [(fi, qty)] in order.
     bid None = new bundle. Returns the bundle id. BundleError = tell the person why it was not saved."""
@@ -1207,8 +1190,15 @@ def bundle_airtable_load():
                                 "ORDER BY id LIMIT 1", (v["sku"],))
                     row = cur.fetchone()
                 rid = row["id"] if row else None
+                # 2026-11-30 (user: "instead of -2 in bundle remove one from duplicate bundle"): an Airtable row whose
+                # SKU another bundle already has = the same bundle entered twice -> not loaded (no "-2" copy)
+                cur.execute("SELECT id FROM sales.bundles WHERE upper(sku) = upper(%s) AND id <> %s",
+                            (v["sku"], rid if rid is not None else -1))
+                if cur.fetchone():
+                    skipped.append(f"{name}: same SKU {v['sku']} as a bundle already in the list - duplicate not loaded")
+                    continue
                 try:
-                    new_write(cur, rid, {"title": v["title"], "sku": free_sku(cur, v["sku"], rid),
+                    new_write(cur, rid, {"title": v["title"], "sku": v["sku"],
                                          "discount_type": v["dtype"], "discount_value": v["dval"],
                                          "description": v["description"] or None, "airtable_id": b["airtable_id"]},
                               [(it["fi"], it["qty"]) for it in v["items"]], f"{AT_BY} ({g.get('user')})")

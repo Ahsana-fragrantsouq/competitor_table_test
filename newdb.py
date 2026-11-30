@@ -1305,7 +1305,8 @@ def use_new_prices(conn, cur):
 #   sales.bundle_items  <- old bundles.items JSON     (products and quantities in each bundle)
 # User's choices (2026-11-30):
 #   - bundle price is worked out LIVE (current UAE prices x qty - discount); the old saved price is not copied
-#   - a SKU used twice: the older bundle keeps it, the next one gets "-2" (like the temporary product SKUs)
+#   - a SKU used twice = the same bundle twice: the older bundle is kept, the other is left out
+#     (2026-11-30, user: "instead of -2 in bundle remove one from duplicate bundle"; first it got "-2")
 #   - the bundle made only of the junk record 085715166586 is left out
 # Copied ONCE (refuses when sales.bundles already has bundles: after the move the Bundles page saves there).
 # Bundle numbers stay the same (#12 stays #12), so links like /bundle/edit/12 keep working.
@@ -1345,11 +1346,10 @@ def copy_bundles(cur, report):
             continue
         s = text(sku) or f"BUNDLE{bid}"
         if s.upper() in used:
-            n = 2
-            while f"{s}-{n}".upper() in used:
-                n += 1
-            renamed.append(f"#{bid}: {s} -> {s}-{n}")
-            s = f"{s}-{n}"
+            # 2026-11-30 (user: "instead of -2 in bundle remove one from duplicate bundle"): same SKU again = the
+            # same bundle entered twice -> the older one is kept, this one is left out
+            renamed.append(f"#{bid} {s}: same SKU as an older bundle - duplicate left out")
+            continue
         used.add(s.upper())
         dtype = dtype if dtype in ("amount", "percent") else "amount"
         dval = max(0.0, float(dval or 0))
@@ -1373,7 +1373,7 @@ def copy_bundles(cur, report):
     cur.execute("""SELECT setval(pg_get_serial_sequence('sales.bundles', 'id'),
                                  GREATEST((SELECT max(id) FROM sales.bundles), 1))""")
     r.update({"old_bundles": len(old), "copied": len(bundle_rows), "products_in_bundles": len(item_rows),
-              "not_copied": skipped, "sku_given_a_number": renamed,
+              "not_copied": skipped, "duplicates_left_out": renamed,
               "bundle_price": "now worked out live: current UAE price x qty - discount",
               "live_price_differs_from_saved_price": len(price_changed),
               "live_price_examples": example(price_changed, 10),
