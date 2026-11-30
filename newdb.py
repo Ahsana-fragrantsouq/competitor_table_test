@@ -1200,6 +1200,73 @@ def compare_prices(cur, report, ignore_age=False):
     report["compare_examples"] = examples
 
 
+# ============================================================ SECTION 3g: step 5 - Competitor table page reads the new price
+# 2026-11-30 (user: "continue" step 5, "just follow design"). Design step 5: "Switch the competitor table page to read
+# pricing.v_suggested_price. Keep a view named like the old competitor_table for pages not moved yet."
+#   pricing.competitor_table = a VIEW with every column of the old public.competitor_table, except
+#       suggested_price      -> from pricing.v_suggested_price (new tables: exact size, fresh prices only, Ounass only
+#                               when confirmed, LOP / MOP, cost floor)
+#       least_price          -> lower of our UAE price and the cheapest valid competitor price
+#       least_priced_website -> who has it ("Fragrant Souq", the shop, or both when equal)
+#   ONLY the Competitor table page reads it (it looks in schema 'pricing' first, for its own request only).
+#   Every other page and job - Update price, automatic brands, Shopify, triggers - still uses the old table.
+#   The view is made again by itself when the old table gets a new column.
+# To go back to the old prices on the page: PAGE_READS_NEW_PRICES = False.
+PAGE_READS_NEW_PRICES = True
+PAGE_VIEW_REPLACED = ("suggested_price", "least_price", "least_priced_website")
+_page_view_columns = None                              # old table's columns when this process last made the view
+
+
+def page_view_sql(cols):
+    keep = ", ".join(f"ct.{c}" for c in cols if c not in PAGE_VIEW_REPLACED)
+    return f"""
+CREATE VIEW pricing.competitor_table AS
+SELECT {keep},
+       CASE WHEN ct.uae_price > 0 AND (n.cheapest_price IS NULL OR ct.uae_price <= n.cheapest_price)
+            THEN ct.uae_price ELSE n.cheapest_price END                         AS least_price,
+       CASE WHEN n.cheapest_price IS NULL THEN CASE WHEN ct.uae_price > 0 THEN 'Fragrant Souq' END
+            WHEN ct.uae_price > 0 AND ct.uae_price < n.cheapest_price THEN 'Fragrant Souq'
+            WHEN ct.uae_price > 0 AND ct.uae_price = n.cheapest_price THEN 'Fragrant Souq, ' || n.cheapest_shop
+            ELSE n.cheapest_shop END                                            AS least_priced_website,
+       n.suggested_price                                                        AS suggested_price
+  FROM public.competitor_table ct
+  LEFT JOIN core.products p ON p.legacy_id = ct.fi_record_id
+  LEFT JOIN pricing.v_suggested_price n ON n.product_id = p.id"""
+
+
+def use_new_prices(conn, cur):
+    """Called by the Competitor table page (competitors_page.py) right after it opens its database connection.
+    Makes / refreshes the view, then lets THIS request read 'competitor_table' from schema pricing.
+    Any problem -> False and the page simply shows the old prices (never breaks the page)."""
+    global _page_view_columns
+    if not PAGE_READS_NEW_PRICES or db_name() == PRODUCTION_DB:
+        return False
+    try:
+        cur.execute("SELECT to_regclass('pricing.v_suggested_price') IS NOT NULL AS ok")
+        r = cur.fetchone()
+        if not (r["ok"] if isinstance(r, dict) else r[0]):        # new tables not made on this database
+            return False
+        cur.execute("""SELECT column_name AS c FROM information_schema.columns
+                       WHERE table_schema = 'public' AND table_name = 'competitor_table' ORDER BY ordinal_position""")
+        cols = tuple(r["c"] if isinstance(r, dict) else r[0] for r in cur.fetchall())
+        cur.execute("SELECT to_regclass('pricing.competitor_table') IS NOT NULL AS ok")
+        r = cur.fetchone()
+        view_there = r["ok"] if isinstance(r, dict) else r[0]
+        if cols != _page_view_columns or not view_there:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('newdb_page_view'))")   # one process at a time
+            cur.execute("DROP VIEW IF EXISTS pricing.competitor_table")
+            cur.execute(page_view_sql(cols))
+            conn.commit()
+            _page_view_columns = cols
+            log(f"[NEWDB-PAGE] view pricing.competitor_table made ({len(cols)} columns of the old table)")
+        cur.execute("SET LOCAL search_path = pricing, public")
+        return True
+    except Exception as ex:
+        conn.rollback()
+        log(f"[NEWDB-PAGE] page shows the OLD prices (view not ready): {str(ex).strip()[:300]}")
+        return False
+
+
 # ============================================================ SECTION 4: counts
 V2_TABLES = ["ops.users", "ops.settings", "ops.run_state", "core.brands", "core.option_values", "core.products",
              "core.product_listings", "core.stock_levels", "core.cost_history", "competitor.shops",

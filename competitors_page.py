@@ -1513,6 +1513,12 @@ def competitors():
 
     conn = db_conn()
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    # DATABASE v2 step 5 (2026-11-30, user: "continue" / "just follow design"): the Competitor table tab reads
+    # suggested price + least price from the NEW tables (view pricing.competitor_table, newdb.py SECTION 3g).
+    # Only this page, only this request. Any problem -> old prices, page still works.
+    if src.get("kind") == "competitor":
+        import newdb
+        newdb.use_new_prices(conn, cur)
     rows, total, pages, exists = [], 0, 1, False
     new_info = None                                        # "N new products added" for this shop (last full list)
     try:
