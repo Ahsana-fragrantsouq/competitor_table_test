@@ -813,6 +813,48 @@ def item_master_delete():
     return jsonify({"ok": True})
 
 
+# 2026-11-30 (user: "how to fix sku for items without sku" -> chose "Give SKU button"): a product WITHOUT a SKU gets
+# its brand's next SKU from Brand SKU (prefix + Next SKU number, then +1) - exactly like Create a new item
+# (item_create.take_sku: the brand row is locked, a number already used is skipped). Saved in Item Master and on the
+# product's Competitor table card. A product that already has a SKU is never changed.
+@item_master_bp.post("/item-master/give-sku")
+def item_master_give_sku():
+    if not is_admin():
+        return jsonify({"ok": False, "error": "admins only"}), 403
+    fid = ((request.get_json(silent=True) or {}).get("fi_record_id") or "").strip()
+    if not fid:
+        return jsonify({"ok": False, "error": "no product given"}), 400
+    import item_create                                  # imported here = no import loop
+    conn = _hooks["connect"]()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT sku, brand FROM item_master WHERE fi_record_id = %s FOR UPDATE", (fid,))
+        row = cur.fetchone()
+        if not row:
+            return jsonify({"ok": False, "error": "product not in Item Master any more"}), 404
+        if (row[0] or "").strip():
+            return jsonify({"ok": False, "error": f"it already has SKU {row[0]}"}), 409
+        if not (row[1] or "").strip():
+            return jsonify({"ok": False, "error": "it has no brand - set the brand with Edit first"}), 400
+        sku, why = item_create.take_sku(cur, row[1].strip())
+        if not sku:
+            conn.rollback()
+            return jsonify({"ok": False, "error": why}), 400
+        cur.execute("UPDATE item_master SET sku = %s WHERE fi_record_id = %s", (sku, fid))
+        cur.execute("SELECT to_regclass('competitor_table') IS NOT NULL")
+        if cur.fetchone()[0]:
+            cur.execute("UPDATE competitor_table SET sku = %s WHERE fi_record_id = %s", (sku, fid))
+        conn.commit()
+    except Exception as ex:
+        conn.rollback()
+        log(f"[ITEM-SKU] {fid}: ERROR {ex}")
+        return jsonify({"ok": False, "error": str(ex)[:200]}), 500
+    finally:
+        conn.close()
+    log(f"[ITEM-SKU] {g.get('user')} gave {fid} ({row[1]}) the SKU {sku}")
+    return jsonify({"ok": True, "sku": sku})
+
+
 @item_master_bp.get("/item-master/load")
 def item_master_load_url():
     """/item-master/load?secret=XXX -> background load (the only way to load - no page button)."""

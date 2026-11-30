@@ -171,6 +171,12 @@ EDIT_BTN = """{% if admin %}
       {# Delete next to Edit (user 2026-11-06) = Item Master + Competitor table card; Airtable / Shopify untouched #}
       <button type="button" class="delete-btn" onclick="itemDelete('{{ r.fi_record_id }}', this)"
               data-name="{{ (r.product_name or r.sku or r.fi_record_id)|e }}">Delete</button>
+      {# Give SKU (2026-11-30, user: "how to fix sku for items without sku" -> "Give SKU button"): only on a product
+         WITHOUT a SKU -> the brand's next SKU from Brand SKU, same as Create a new item (item_master.py) #}
+      {% if not (r.sku or '')|trim %}
+      <button type="button" class="edit-btn" onclick="giveSku('{{ r.fi_record_id }}', this)"
+              data-brand="{{ (r.brand or '')|e }}" data-name="{{ (r.product_name or r.fi_record_id)|e }}">Give SKU</button>
+      {% endif %}
       {% endif %}"""
 
 
@@ -329,6 +335,27 @@ EDIT_JS = """  // ---- Edit (admins only, item_edit.py) ----
       alert("Not deleted: " + e.message);
       console.log("[ITEM-DELETE] " + fi + ": ERROR " + e.message);
       btn.disabled = false; btn.textContent = "Delete";
+    }
+  }
+  // ---- Give SKU (admins): product without SKU -> brand's next SKU (item_master.py POST /item-master/give-sku) ----
+  async function giveSku(fi, btn) {
+    var brand = btn.dataset.brand;
+    if (!brand) { alert("This product has no brand. Set the brand with Edit first, then Give SKU."); return; }
+    if (!confirm("Give this product the next SKU of " + brand + "?\\n\\n" + btn.dataset.name +
+                 "\\n\\nThe SKU is taken from Brand SKU (prefix + next number), like Create a new item.")) return;
+    btn.disabled = true; btn.textContent = "Giving SKU ...";
+    try {
+      var r = await fetch("/item-master/give-sku", {method: "POST", headers: {"Content-Type": "application/json"},
+                          body: JSON.stringify({fi_record_id: fi})});
+      var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
+      if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+      console.log("[ITEM-SKU] " + fi + " -> " + d.sku);
+      alert("SKU " + d.sku + " given.");
+      location.reload();
+    } catch (e) {
+      alert("No SKU given: " + e.message);
+      console.log("[ITEM-SKU] " + fi + ": ERROR " + e.message);
+      btn.disabled = false; btn.textContent = "Give SKU";
     }
   }
 """.replace("@@SAVE_URL@@", SAVE_URL).replace("@@DELETE_URL@@", "/item-master/delete")
