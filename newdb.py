@@ -45,6 +45,9 @@ Links (open in the browser, ?secret=RUN_SECRET):
                                while the test site's shop prices are weeks old).
   /newdb-bundles/test?secret=...  step 6: old bundles -> sales.bundles + sales.bundle_items, then undone.
   /newdb-bundles/run?secret=...   same, SAVED (once only). From then on the Bundles page uses the new tables.
+  /newdb-items/test?secret=...    step 6: copies the latest Item Master into the new tables, switches item_master to
+                                  a view on them, compares every column and tries every kind of write, then undoes all.
+  /newdb-items/run?secret=...     same, SAVED: Item Master (and every page that reads it) now uses the new tables.
   /newdb-sync/run?secret=...   copies the shop-list rows changed since the last check, now. The website also does
                                this by itself every 15 minutes (SECTION 3d; Render env NEWDB_SYNC=off stops it).
 
@@ -285,7 +288,7 @@ def copy_options(cur, report, im):
 
 IM_COLS = ["fi_record_id", "sku", "brand", "product_type", "perfume_name", "product_name", "type", "category",
            "size", "barcode", "top_notes", "middle_notes", "base_notes", "shopify_description", "desc_created_at",
-           "gift_items", "source", "edited_fields", "shopify_id", "stock_qty"] \
+           "gift_items", "source", "edited_fields", "shopify_id", "stock_qty", "image_urls"] \
     + [f"{m}_price" for m, _ in MARKETS] + [f"{m}_comparison_price" for m, _ in MARKETS]
 
 
@@ -301,6 +304,12 @@ def read_item_master(cur):
         else:
             out.append(r)
     return out, skipped
+
+
+def gender_of(category):
+    """Item Master 'Category' -> Men / Women / Unisex (or None). 2026-11-30: 'Female', 'Male', 'W' ... understood too."""
+    return {"men": "Men", "male": "Men", "m": "Men", "women": "Women", "female": "Women", "w": "Women", "f": "Women",
+            "unisex": "Unisex"}.get((text(category) or "").lower())
 
 
 def completeness(r):
@@ -321,11 +330,16 @@ def is_leftover(r):
     return rest in ("", "perfume")
 
 
-def copy_products(cur, report, im, skipped, brand_ids, by_prefix):
+def copy_products(cur, report, im, skipped, brand_ids, by_prefix, keep=None):
+    """keep = {old id: SKU it already has in core.products} (copy again before the Item Master move, 2026-11-30):
+    the product that already has the plain SKU keeps it, one with a temporary "-n" SKU keeps that one."""
+    keep = keep or {}
     data, no_sku, no_brand, dup_sku, bad_barcode, seen = [], [], [], [], [], set()
     temp_sku, all_skus = [], {text(r["sku"]) for r in im if text(r["sku"])}
     brand_from_prefix = 0
-    for r in sorted(im, key=completeness, reverse=True):      # best record of each SKU first
+    im = sorted(im, key=lambda r: r["fi_record_id"] or "")            # same order every time
+    for r in sorted(im, key=lambda r: (keep.get(r["fi_record_id"]) == text(r["sku"]), completeness(r)),
+                    reverse=True):                                   # best record of each SKU first
         fid, sku = r["fi_record_id"], text(r["sku"])
         if not sku:
             no_sku.append(f"{fid}: {text(r['product_name']) or '(no name)'}")
@@ -338,6 +352,9 @@ def copy_products(cur, report, im, skipped, brand_ids, by_prefix):
                 dup_sku.append(f"{sku}: {fid} '{text(r['product_name']) or ''}' not copied (empty leftover)")
                 continue
             n = 2
+            had = keep.get(fid) or ""
+            if had.startswith(f"{sku}-") and had[len(sku) + 1:].isdigit() and had not in seen:
+                n = int(had[len(sku) + 1:])
             while f"{sku}-{n}" in seen or f"{sku}-{n}" in all_skus:
                 n += 1
             temp_sku.append(f"{sku} -> {sku}-{n}: {fid} '{text(r['product_name']) or ''}'")
@@ -356,14 +373,13 @@ def copy_products(cur, report, im, skipped, brand_ids, by_prefix):
         if barcode and not re.fullmatch(r"[0-9]{8,14}", barcode):
             bad_barcode.append(f"{sku}: {barcode}")
             barcode = None
-        cat = (text(r["category"]) or "").capitalize()
         kinds = " ".join(filter(None, [text(r["product_type"]), text(r["type"]), text(r["product_name"])])).lower()
         size = text(r["size"])
         parts = [text(r["brand"]), text(r["perfume_name"]), size, text(r["type"]), text(r["category"]), text(r["product_type"])]
         data.append((
             sku, bid, text(r["perfume_name"]) or text(r["product_name"]) or sku,
             text(r["product_name"]) or " ".join(p for p in parts if p) or sku,
-            text(r["product_type"]), text(r["type"]), cat if cat in ("Men", "Women", "Unisex") else None,
+            text(r["product_type"]), text(r["type"]), gender_of(r["category"]),
             size_ml(size), size, barcode, "tester" in kinds, "gift" in kinds or bool(text(r["gift_items"])),
             text(r["gift_items"]), text(r["top_notes"]), text(r["middle_notes"]), text(r["base_notes"]),
             text(r["shopify_description"]), r["desc_created_at"],
@@ -409,12 +425,16 @@ def copy_listings_and_stock(cur, report, im, product_ids):
         pid = product_ids.get(r["fi_record_id"])
         if not pid:
             continue
+        before = len(listings)
         for m, ch in MARKETS:
             price, compare = money(r[f"{m}_price"]), money(r[f"{m}_comparison_price"])
             if price is None and compare is None:
                 continue
             listings.append((pid, ch, price, compare, text(r["shopify_id"]),
                              "active" if text(r["shopify_id"]) and price else "not_listed"))
+        if len(listings) == before and text(r["shopify_id"]):
+            # 2026-11-30 (Item Master move check): in Shopify but no price in any market -> keep its Shopify id
+            listings.append((pid, "web_uae", None, None, text(r["shopify_id"]), "not_listed"))
         if r["stock_qty"] is not None:
             stock.append((pid, "shopify", int(round(float(r["stock_qty"])))))
     if listings:
@@ -512,6 +532,8 @@ def copy_settings(cur, report):
 
 
 def copy_reference_data(cur, report):
+    if item_master_moved(cur):
+        raise RuntimeError("Item Master has moved to the new tables (step 6) - step 2 cannot copy it again")
     cur.execute("SET LOCAL TIME ZONE 'UTC'")        # old times without zone were written by Render (UTC)
     im, skipped = read_item_master(cur)
     brand_ids, by_prefix = copy_brands(cur, report, im)
@@ -1360,11 +1382,344 @@ def copy_bundles(cur, report):
         f"{len(renamed)} SKUs numbered")
 
 
+# ============================================================ SECTION 3i: step 6 - Item Master -> core tables
+# 2026-11-30 (user: "start moving item master page"). Design step 6 "Move ... Item Master pages"; design table list:
+#   core.products <- item_master, core.product_listings <- uae_price, asia_price ... (5 markets), core.stock_levels <-
+#   stock_qty, core.product_images <- image_urls. User's choices (2026-11-30):
+#   - FULL SWITCH: the latest Item Master is copied again, then the old table is renamed item_master_old (backup) and
+#     a VIEW named item_master takes its place (like step 5's "keep a view named like the old table"). Every page and
+#     button that reads item_master now reads the new tables; every write to item_master (Edit, Create a new item,
+#     Create in website, description, Load prices from Shopify, Edit stock, Update price, Add barcode, Delete) is sent
+#     into the new tables by the trigger item_master_write - so nothing is written to the old table any more.
+#   - rows that cannot go into the new tables (no SKU, unknown brand ...) are listed by the TEST run so they can be
+#     fixed first; anything still not fixed at the RUN stays only in item_master_old.
+#   - 'Load from Airtable' (/item-master/load) is switched off after the move (item_master.py).
+# What the new tables refuse (design CHECK rules): a product without SKU or brand, a barcode that is not 8-14 digits,
+# a second product with the same SKU. A brand typed in Item Master that is not in core.brands yet is added there.
+ITEM_MASTER_VIEW_SQL = r"""
+CREATE VIEW public.item_master AS
+SELECT COALESCE(p.legacy_id, 'p' || p.id)                                AS fi_record_id,
+       (p.updated_at AT TIME ZONE 'UTC')                                 AS loaded_at,
+       p.sku, b.name::text AS brand, p.product_type, p.perfume_name,
+       (SELECT l.price FROM core.product_listings l WHERE l.product_id = p.id AND l.channel_code = 'web_uae')     AS uae_price,
+       (SELECT l.price FROM core.product_listings l WHERE l.product_id = p.id AND l.channel_code = 'web_asia')    AS asia_price,
+       (SELECT l.price FROM core.product_listings l WHERE l.product_id = p.id AND l.channel_code = 'web_america') AS america_price,
+       (SELECT l.price FROM core.product_listings l WHERE l.product_id = p.id AND l.channel_code = 'web_kuwait')  AS kuwait_price,
+       (SELECT l.price FROM core.product_listings l WHERE l.product_id = p.id AND l.channel_code = 'web_qatar')   AS qatar_price,
+       (SELECT l.compare_at_price FROM core.product_listings l
+         WHERE l.product_id = p.id AND l.channel_code = 'web_uae')                                              AS uae_comparison_price,
+       (SELECT s.qty::numeric FROM core.stock_levels s WHERE s.product_id = p.id AND s.location_code = 'shopify') AS stock_qty,
+       p.concentration AS type, p.gender AS category, p.size_label AS size, p.barcode,
+       p.top_notes, p.middle_notes, p.base_notes, p.description_html AS shopify_description, p.product_name,
+       (SELECT max(l.external_id) FROM core.product_listings l
+         WHERE l.product_id = p.id AND l.channel_code LIKE 'web\_%')                                            AS shopify_id,
+       (SELECT string_agg(i.url, E'\n' ORDER BY i.position, i.id) FROM core.product_images i
+         WHERE i.product_id = p.id)                                                                              AS image_urls,
+       p.gift_items, (p.description_at AT TIME ZONE 'UTC') AS desc_created_at,
+       CASE WHEN p.source = 'manual' THEN 'website' END                  AS source,
+       p.edited_fields,
+       (SELECT l.compare_at_price FROM core.product_listings l
+         WHERE l.product_id = p.id AND l.channel_code = 'web_asia')                                             AS asia_comparison_price,
+       (SELECT l.compare_at_price FROM core.product_listings l
+         WHERE l.product_id = p.id AND l.channel_code = 'web_kuwait')                                           AS kuwait_comparison_price,
+       (SELECT l.compare_at_price FROM core.product_listings l
+         WHERE l.product_id = p.id AND l.channel_code = 'web_america')                                          AS america_comparison_price,
+       (SELECT l.compare_at_price FROM core.product_listings l
+         WHERE l.product_id = p.id AND l.channel_code = 'web_qatar')                                            AS qatar_comparison_price,
+       b.airtable_id                                                     AS brand_airtable_id
+  FROM core.products p JOIN core.brands b ON b.id = p.brand_id
+ WHERE p.status <> 'deleted'
+"""
+
+ITEM_MASTER_TRIGGER_SQL = r"""
+CREATE OR REPLACE FUNCTION public.item_master_write() RETURNS trigger LANGUAGE plpgsql AS $f$
+-- A write to the view item_master -> the new tables (database v2 step 6, newdb.py SECTION 3i)
+DECLARE
+  pid BIGINT; bid INTEGER; bc TEXT; g TEXT; kinds TEXT; ml NUMERIC; line TEXT; pos INT := 0; m TEXT;
+  sid TEXT; jn JSONB; jo JSONB := '{}'::jsonb;
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    jo := to_jsonb(OLD);
+    SELECT id INTO pid FROM core.products WHERE legacy_id = OLD.fi_record_id;
+    IF pid IS NULL AND OLD.fi_record_id ~ '^p[0-9]+$' THEN pid := substr(OLD.fi_record_id, 2)::bigint; END IF;
+    IF pid IS NULL THEN RAISE EXCEPTION 'product % not found in the new tables', OLD.fi_record_id; END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    UPDATE core.products SET status = 'deleted', deleted_at = now(), deleted_by = 'Item Master' WHERE id = pid;
+    RETURN OLD;
+  END IF;
+  jn := to_jsonb(NEW);
+  IF COALESCE(btrim(NEW.sku), '') = '' THEN
+    RAISE EXCEPTION 'a product needs a SKU (new tables) - give the brand a SKU prefix first';
+  END IF;
+  IF COALESCE(btrim(NEW.brand), '') = '' THEN RAISE EXCEPTION 'a product needs a brand'; END IF;
+  SELECT id INTO bid FROM core.brands WHERE lower(name::text) = lower(btrim(NEW.brand));
+  IF bid IS NULL THEN
+    INSERT INTO core.brands (name, created_by) VALUES (btrim(NEW.brand), 'Item Master') RETURNING id INTO bid;
+  END IF;
+  bc := NULLIF(rtrim(regexp_replace(COALESCE(NEW.barcode, ''), '\s', '', 'g'), '.`' || chr(39)), '');
+  IF jn->'barcode' IS DISTINCT FROM jo->'barcode' AND bc IS NOT NULL AND bc !~ '^[0-9]{8,14}$' THEN
+    RAISE EXCEPTION 'barcode "%" is not valid: it must be 8 to 14 digits', NEW.barcode;
+  END IF;
+  g := CASE lower(btrim(COALESCE(NEW.category, '')))
+         WHEN 'men' THEN 'Men' WHEN 'male' THEN 'Men' WHEN 'm' THEN 'Men'
+         WHEN 'women' THEN 'Women' WHEN 'female' THEN 'Women' WHEN 'w' THEN 'Women' WHEN 'f' THEN 'Women'
+         WHEN 'unisex' THEN 'Unisex' END;
+  kinds := lower(concat_ws(' ', NEW.product_type, NEW.type, NEW.product_name));
+  ml := NULLIF(substring(lower(COALESCE(NEW.size, '')) from '^\s*([0-9]+(?:\.[0-9]+)?)\s*ml\.?\s*$'), '')::numeric;
+  IF ml <= 0 THEN ml := NULL; END IF;
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO core.products (sku, brand_id, perfume_name, product_name, product_type, concentration, gender, size_ml,
+        size_label, barcode, is_tester, is_gift_set, gift_items, top_notes, middle_notes, base_notes, description_html,
+        description_at, airtable_id, legacy_id, source, edited_fields, created_by, updated_by)
+    VALUES (btrim(NEW.sku), bid,
+        COALESCE(NULLIF(btrim(NEW.perfume_name), ''), NULLIF(btrim(NEW.product_name), ''), btrim(NEW.sku)),
+        COALESCE(NULLIF(btrim(NEW.product_name), ''), btrim(NEW.sku)),
+        NULLIF(btrim(NEW.product_type), ''), NULLIF(btrim(NEW.type), ''), g, ml, NULLIF(btrim(NEW.size), ''), bc,
+        kinds LIKE '%tester%', kinds LIKE '%gift%' OR COALESCE(NEW.gift_items, '') <> '', NEW.gift_items,
+        NEW.top_notes, NEW.middle_notes, NEW.base_notes, NEW.shopify_description,
+        NEW.desc_created_at AT TIME ZONE 'UTC',
+        CASE WHEN NEW.fi_record_id LIKE 'rec%' THEN NEW.fi_record_id END, NEW.fi_record_id,
+        CASE WHEN NEW.source = 'website' THEN 'manual' ELSE 'import' END,
+        COALESCE(NEW.edited_fields, '{}'::jsonb), 'Item Master', 'Item Master')
+    RETURNING id INTO pid;
+  ELSE
+    UPDATE core.products SET
+        sku = btrim(NEW.sku), brand_id = bid,
+        perfume_name = COALESCE(NULLIF(btrim(NEW.perfume_name), ''), NULLIF(btrim(NEW.product_name), ''), btrim(NEW.sku)),
+        product_name = COALESCE(NULLIF(btrim(NEW.product_name), ''), btrim(NEW.sku)),
+        product_type = NULLIF(btrim(NEW.product_type), ''), concentration = NULLIF(btrim(NEW.type), ''),
+        gender = g, size_ml = ml, size_label = NULLIF(btrim(NEW.size), ''),
+        barcode = CASE WHEN jn->'barcode' IS DISTINCT FROM jo->'barcode' THEN bc ELSE barcode END,
+        is_tester = kinds LIKE '%tester%', is_gift_set = kinds LIKE '%gift%' OR COALESCE(NEW.gift_items, '') <> '',
+        gift_items = NEW.gift_items, top_notes = NEW.top_notes, middle_notes = NEW.middle_notes,
+        base_notes = NEW.base_notes, description_html = NEW.shopify_description,
+        description_at = NEW.desc_created_at AT TIME ZONE 'UTC',
+        edited_fields = COALESCE(NEW.edited_fields, '{}'::jsonb), updated_by = 'Item Master'
+      WHERE id = pid;
+  END IF;
+  -- 5 market prices + comparison prices -> core.product_listings (one row per market)
+  sid := NULLIF(btrim(COALESCE(NEW.shopify_id, '')), '');
+  FOREACH m IN ARRAY ARRAY['uae', 'asia', 'kuwait', 'america', 'qatar'] LOOP
+    IF jn->(m || '_price') IS DISTINCT FROM jo->(m || '_price')
+       OR jn->(m || '_comparison_price') IS DISTINCT FROM jo->(m || '_comparison_price') THEN
+      IF TG_OP = 'INSERT' AND jn->>(m || '_price') IS NULL AND jn->>(m || '_comparison_price') IS NULL THEN
+        CONTINUE;
+      END IF;
+      INSERT INTO core.product_listings (product_id, channel_code, price, compare_at_price, external_id, status,
+                                         price_source, updated_by)
+      VALUES (pid, 'web_' || m, (jn->>(m || '_price'))::numeric, (jn->>(m || '_comparison_price'))::numeric, sid,
+              CASE WHEN sid IS NOT NULL AND jn->>(m || '_price') IS NOT NULL THEN 'active' ELSE 'not_listed' END,
+              'manual', 'Item Master')
+      ON CONFLICT (product_id, channel_code) DO UPDATE SET
+        price = EXCLUDED.price, compare_at_price = EXCLUDED.compare_at_price, price_source = 'manual',
+        updated_by = 'Item Master', updated_at = now();
+    END IF;
+  END LOOP;
+  IF jn->'shopify_id' IS DISTINCT FROM jo->'shopify_id' THEN
+    UPDATE core.product_listings SET external_id = sid, updated_at = now(),
+           status = CASE WHEN sid IS NOT NULL AND price IS NOT NULL THEN 'active' ELSE status END
+     WHERE product_id = pid AND channel_code LIKE 'web\_%';
+    IF NOT FOUND AND sid IS NOT NULL THEN
+      INSERT INTO core.product_listings (product_id, channel_code, external_id, updated_by)
+      VALUES (pid, 'web_uae', sid, 'Item Master');
+    END IF;
+  END IF;
+  -- Shopify stock -> core.stock_levels (location 'shopify')
+  IF jn->'stock_qty' IS DISTINCT FROM jo->'stock_qty' THEN
+    IF NEW.stock_qty IS NULL THEN
+      DELETE FROM core.stock_levels WHERE product_id = pid AND location_code = 'shopify';
+    ELSE
+      INSERT INTO core.stock_levels (product_id, location_code, qty) VALUES (pid, 'shopify', round(NEW.stock_qty)::int)
+      ON CONFLICT (product_id, location_code) DO UPDATE SET qty = EXCLUDED.qty, updated_at = now();
+    END IF;
+  END IF;
+  -- picture links (one per line) -> core.product_images
+  IF jn->'image_urls' IS DISTINCT FROM jo->'image_urls' THEN
+    DELETE FROM core.product_images WHERE product_id = pid;
+    FOR line IN SELECT btrim(x) FROM regexp_split_to_table(COALESCE(NEW.image_urls, ''), '\n') x LOOP
+      IF line ILIKE 'http%' THEN
+        pos := pos + 1;
+        INSERT INTO core.product_images (product_id, url, source, position, approved, added_by)
+        VALUES (pid, line, CASE WHEN line ILIKE '%cloudinary%' THEN 'cloudinary'
+                                WHEN line ILIKE '%shopify%' THEN 'shopify' ELSE 'upload' END, pos, TRUE, 'Item Master')
+        ON CONFLICT (product_id, url) DO NOTHING;
+      END IF;
+    END LOOP;
+  END IF;
+  RETURN NEW;
+END $f$;
+CREATE TRIGGER item_master_write INSTEAD OF INSERT OR UPDATE OR DELETE ON public.item_master
+  FOR EACH ROW EXECUTE FUNCTION public.item_master_write();
+"""
+
+
+def item_master_moved(cur):
+    """True once step 6 has replaced the table item_master by the view (Item Master is in the new tables)."""
+    cur.execute("SELECT relkind::text FROM pg_class WHERE oid = to_regclass('public.item_master')")
+    r = cur.fetchone()
+    return bool(r) and (r["relkind"] if isinstance(r, dict) else r[0]) == "v"
+
+
+def copy_images(cur, report, im, product_ids):
+    data = []
+    for r in im:
+        pid = product_ids.get(r["fi_record_id"])
+        seen, pos = set(), 0
+        for line in (text(r.get("image_urls")) or "").splitlines():
+            u = line.strip()
+            if pid and u.lower().startswith("http") and u not in seen:
+                seen.add(u)
+                pos += 1
+                src = "cloudinary" if "cloudinary" in u.lower() else "shopify" if "shopify" in u.lower() else "upload"
+                data.append((pid, u, src, pos))
+    cur.execute("DELETE FROM core.product_images WHERE product_id = ANY(%s)", (list(set(product_ids.values())),))
+    if data:
+        psycopg2.extras.execute_values(cur, """
+            INSERT INTO core.product_images (product_id, url, source, position, approved, added_by) VALUES %s""",
+            data, template="(%s, %s, %s, %s, TRUE, 'import')")
+    report["product_images"] = {"copied": len(data), "products_with_images": len({d[0] for d in data})}
+
+
+# old column -> how both sides are compared (the new tables clean some values)
+ITEM_COMPARE = {
+    "sku": "NULLIF(btrim({}.sku), '')", "brand": "lower(NULLIF(btrim({}.brand), ''))",
+    "product_type": "NULLIF(btrim({}.product_type), '')", "perfume_name": "NULLIF(btrim({}.perfume_name), '')",
+    "product_name": "NULLIF(btrim({}.product_name), '')", "type": "NULLIF(btrim({}.type), '')",
+    "category": None, "size": "NULLIF(btrim({}.size), '')", "barcode": None,
+    "top_notes": "NULLIF(btrim({}.top_notes), '')", "middle_notes": "NULLIF(btrim({}.middle_notes), '')",
+    "base_notes": "NULLIF(btrim({}.base_notes), '')", "shopify_description": "NULLIF(btrim({}.shopify_description), '')",
+    "shopify_id": "NULLIF(btrim({}.shopify_id), '')", "gift_items": "NULLIF(btrim({}.gift_items), '')",
+    "source": "NULLIF({}.source, '')", "edited_fields": "COALESCE({}.edited_fields, '{{}}'::jsonb)",
+    "stock_qty": "round({}.stock_qty)", "image_urls": None, "desc_created_at": "date_trunc('second', {}.desc_created_at)",
+}
+for _m, _ in MARKETS:
+    ITEM_COMPARE[f"{_m}_price"] = "round({}.%s_price, 2)" % _m
+    ITEM_COMPARE[f"{_m}_comparison_price"] = "round({}.%s_comparison_price, 2)" % _m
+
+
+def compare_item_master(cur, report):
+    """Old table (item_master_old) vs the view, column by column, for every product that moved.
+    The view is read ONCE into a temporary snapshot (reading it 25 times took minutes)."""
+    cur.execute("CREATE TEMP TABLE im_view_check ON COMMIT DROP AS SELECT * FROM public.item_master")
+    cur.execute("CREATE INDEX ON im_view_check (fi_record_id)")
+    diff = {}
+    for col, how in ITEM_COMPARE.items():
+        if col == "category":
+            a = ("CASE lower(btrim(COALESCE(o.category, ''))) WHEN 'men' THEN 'Men' WHEN 'male' THEN 'Men' WHEN 'm' "
+                 "THEN 'Men' WHEN 'women' THEN 'Women' WHEN 'female' THEN 'Women' WHEN 'w' THEN 'Women' WHEN 'f' "
+                 "THEN 'Women' WHEN 'unisex' THEN 'Unisex' END")
+            b = "v.category"
+        elif col == "barcode":
+            a = "NULLIF(rtrim(regexp_replace(COALESCE(o.barcode, ''), '\\s', '', 'g'), '.`' || chr(39)), '')"
+            a = f"CASE WHEN {a} ~ '^[0-9]{{8,14}}$' THEN {a} END"
+            b = "v.barcode"
+        elif col == "image_urls":
+            a = ("(SELECT string_agg(btrim(x), E'\\n') FROM regexp_split_to_table(COALESCE(o.image_urls, ''), '\\n') x "
+                 "WHERE btrim(x) ILIKE 'http%')")
+            b = "v.image_urls"
+        else:
+            a, b = how.format("o"), how.format("v")
+        cur.execute(f"""SELECT count(*), (array_agg(o.sku || ': ' || COALESCE(({a})::text, '(empty)') || ' -> '
+                                              || COALESCE(({b})::text, '(empty)') ORDER BY o.sku))[1:3]
+                          FROM public.item_master_old o JOIN im_view_check v USING (fi_record_id)
+                         WHERE ({a}) IS DISTINCT FROM ({b})""")
+        n, ex = cur.fetchone()
+        if n:
+            diff[col] = {"products": n, "examples": [e[:160] for e in ex or []]}
+    cur.execute("SELECT count(*) FROM public.item_master_old")
+    old_n = cur.fetchone()[0]
+    cur.execute("SELECT count(*) FROM im_view_check")
+    new_n = cur.fetchone()[0]
+    cur.execute("""SELECT o.fi_record_id || ' ' || COALESCE(o.sku, '(no SKU)') || ' ' || COALESCE(o.product_name, '')
+                     FROM public.item_master_old o
+                    WHERE NOT EXISTS (SELECT 1 FROM im_view_check v WHERE v.fi_record_id = o.fi_record_id)
+                    ORDER BY o.sku NULLS FIRST""")
+    left = [r[0][:150] for r in cur.fetchall()]
+    report["check_old_vs_new"] = {
+        "products_in_old_table": old_n, "products_shown_from_new_tables": new_n,
+        "left_out_stay_only_in_backup": left,
+        "differences_by_column": diff or "none",
+        "expected_differences": "sku: temporary SKUs (SKU-2 ...); brand: empty brand taken from the SKU prefix; "
+                                "perfume_name / product_name: empty ones filled (the new tables need a name); "
+                                "category: Female -> Women, Male -> Men ...; barcode: invalid ones empty; "
+                                "image_urls: only real links (http...) - Airtable record ids are not pictures"}
+
+
+def check_item_master_writes(cur, report):
+    """Every kind of write the website does, tried on the view and then undone (SAVEPOINT)."""
+    out = {}
+    cur.execute("SAVEPOINT write_check")
+    try:
+        cur.execute("""SELECT fi_record_id, sku, brand, uae_price, stock_qty FROM public.item_master
+                        WHERE uae_price IS NOT NULL AND sku NOT LIKE '%%-_' ORDER BY sku LIMIT 1""")
+        fid, sku, brand, price, qty = cur.fetchone()
+        cur.execute("""UPDATE public.item_master SET uae_price = uae_price + 1, stock_qty = COALESCE(stock_qty, 0) + 1,
+                              edited_fields = COALESCE(edited_fields, '{}'::jsonb) || '{"uae_price": "check"}'
+                        WHERE fi_record_id = %s""", (fid,))
+        cur.execute("SELECT uae_price, stock_qty, edited_fields ? 'uae_price' FROM public.item_master "
+                    "WHERE fi_record_id = %s", (fid,))
+        p2, q2, ed = cur.fetchone()
+        out["update_price_stock"] = "ok" if (p2 == price + 1 and q2 == (qty or 0) + 1 and ed) else \
+            f"WRONG: {price}->{p2}, {qty}->{q2}, edited {ed}"
+        cur.execute("SELECT 1 FROM public.item_master WHERE fi_record_id = %s FOR UPDATE", (fid,))
+        out["lock_for_update"] = "ok"
+        cur.execute("""INSERT INTO public.item_master (fi_record_id, source, loaded_at, sku, brand, perfume_name, size,
+                                                       type, category, product_type, barcode, product_name)
+                       VALUES ('newWRITECHECK', 'website', NOW(), 'ZZCHECK0001', %s, 'Check', '100 ml', 'EDP',
+                               'Female', 'Perfume', NULL, 'Check product')""", (brand,))
+        cur.execute("SELECT sku, category, size FROM public.item_master WHERE fi_record_id = 'newWRITECHECK'")
+        out["create_new_item"] = "ok" if cur.fetchone() == ("ZZCHECK0001", "Women", "100 ml") else "WRONG"
+        cur.execute("DELETE FROM public.item_master WHERE fi_record_id = 'newWRITECHECK' RETURNING sku")
+        cur.fetchone()
+        cur.execute("SELECT count(*) FROM public.item_master WHERE fi_record_id = 'newWRITECHECK'")
+        out["delete"] = "ok" if cur.fetchone()[0] == 0 else "WRONG"
+        cur.execute("SAVEPOINT bad_barcode")
+        try:
+            cur.execute("UPDATE public.item_master SET barcode = '12AB' WHERE fi_record_id = %s", (fid,))
+            out["bad_barcode_refused"] = "WRONG: was saved"
+        except psycopg2.Error:
+            out["bad_barcode_refused"] = "ok"
+        cur.execute("ROLLBACK TO SAVEPOINT bad_barcode")
+    finally:
+        cur.execute("ROLLBACK TO SAVEPOINT write_check")     # the checks are never kept
+    report["write_check"] = out
+
+
+def move_item_master(cur, report):
+    if item_master_moved(cur):
+        raise RuntimeError("Item Master has already moved to the new tables")
+    cur.execute("SET LOCAL TIME ZONE 'UTC'")
+    cur.execute("SELECT legacy_id, sku FROM core.products WHERE legacy_id IS NOT NULL")
+    keep = dict(cur.fetchall())
+    im, skipped = read_item_master(cur)
+    brand_ids, by_prefix = copy_brands(cur, report, im)
+    product_ids = copy_products(cur, report, im, skipped, brand_ids, by_prefix, keep=keep)
+    # prices / stock copied fresh: rows of products whose price or stock is now empty are removed too
+    cur.execute("DELETE FROM core.product_listings WHERE channel_code LIKE 'web\\_%%'")
+    cur.execute("DELETE FROM core.stock_levels WHERE location_code = 'shopify'")
+    copy_listings_and_stock(cur, report, im, product_ids)
+    copy_images(cur, report, im, product_ids)
+    cur.execute("""UPDATE core.products SET status = 'deleted', deleted_at = now(), deleted_by = 'Item Master move'
+                    WHERE status <> 'deleted' AND legacy_id IS NOT NULL AND NOT (legacy_id = ANY(%s))""",
+                (list(product_ids),))
+    report["products_marked_deleted_not_in_item_master_now"] = cur.rowcount
+    # the switch: old table kept as backup, the view takes its name
+    cur.execute("ALTER TABLE public.item_master RENAME TO item_master_old")
+    cur.execute(ITEM_MASTER_VIEW_SQL)
+    cur.execute(ITEM_MASTER_TRIGGER_SQL)
+    compare_item_master(cur, report)
+    check_item_master_writes(cur, report)
+    report["switch"] = ("item_master is now a view on the new tables; the old table is item_master_old (backup, "
+                        "not changed any more); /item-master/load (Airtable) is off")
+    log(f"[NEWDB-ITEMS] Item Master moved: {report['check_old_vs_new']['products_shown_from_new_tables']} products")
+
+
 # ============================================================ SECTION 4: counts
 V2_TABLES = ["ops.users", "ops.settings", "ops.run_state", "core.brands", "core.option_values", "core.products",
              "core.product_listings", "core.stock_levels", "core.cost_history", "competitor.shops",
              "competitor.listings", "competitor.matches", "pricing.product_rules", "sales.bundles",
-             "sales.bundle_items"]
+             "sales.bundle_items", "core.product_images"]
 
 
 def counts(cur):
@@ -1383,7 +1738,8 @@ JOB_NAMES = {"all": "steps 1 + 2", "cost": "Airtable cost -> core.cost_history",
              "shops": "step 3: shop lists -> competitor.listings",
              "matches": "step 4: links -> competitor.matches",
              "compare": "step 5: old vs new suggested price",
-             "bundles": "step 6: bundles -> sales.bundles"}
+             "bundles": "step 6: bundles -> sales.bundles",
+             "items": "step 6: Item Master -> core tables"}
 
 
 def job(save, kind="all", shops=None):
@@ -1413,6 +1769,8 @@ def job(save, kind="all", shops=None):
             compare_prices(cur, report, ignore_age=bool(shops))
         elif kind == "bundles":
             copy_bundles(cur, report)
+        elif kind == "items":
+            move_item_master(cur, report)
         else:
             apply_migrations(cur, report)            # step 1 and step 2 in ONE transaction:
             copy_reference_data(cur, report)         # any error -> nothing at all is saved
@@ -1424,7 +1782,7 @@ def job(save, kind="all", shops=None):
             conn.rollback()
             again = {"all": "/newdb/run", "cost": "/newdb-cost/run", "shops": "/newdb-shops/run",
                      "matches": "/newdb-matches/run", "compare": None,
-                     "bundles": "/newdb-bundles/run"}[kind]
+                     "bundles": "/newdb-bundles/run", "items": "/newdb-items/run"}[kind]
             report["result"] = (f"TEST OK - everything undone, nothing saved. Open {again} to save." if again
                                 else "DONE - comparison only, nothing changed")
         status["state"] = "done"
@@ -1546,6 +1904,18 @@ def newdb_bundles_run():
     return start(save=True, kind="bundles")
 
 
+@newdb_bp.route("/newdb-items/test")
+def newdb_items_test():
+    """Step 6: Item Master -> core tables + switch to the view, checked, then undone (nothing saved)."""
+    return start(save=False, kind="items")
+
+
+@newdb_bp.route("/newdb-items/run")
+def newdb_items_run():
+    """Step 6, saved: from now on Item Master (and every page reading it) uses the new tables."""
+    return start(save=True, kind="items")
+
+
 @newdb_bp.route("/newdb-sync/run")
 def newdb_sync_run():
     """Copy the changed shop-list rows NOW (the same thing the automatic check does every SYNC_MINUTES)."""
@@ -1569,7 +1939,8 @@ def newdb_status():
     try:
         conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")
         cur = conn.cursor()
-        for label, job_name in (("last_bundles", JOB_NAMES["bundles"]),
+        for label, job_name in (("last_item_master", JOB_NAMES["items"]),
+                                ("last_bundles", JOB_NAMES["bundles"]),
                                 ("last_compare", JOB_NAMES["compare"]),
                                 ("last_matches", JOB_NAMES["matches"]),
                                 ("last_shop_lists", JOB_NAMES["shops"]),
