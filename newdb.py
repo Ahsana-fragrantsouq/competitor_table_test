@@ -43,6 +43,8 @@ Links (open in the browser, ?secret=RUN_SECRET):
                                each difference. Reads only, never changes anything. Repeat any time.
                                &ignore_age=1 : as if every shop's prices were fresh (shows the real rule differences
                                while the test site's shop prices are weeks old).
+  /newdb-bundles/test?secret=...  step 6: old bundles -> sales.bundles + sales.bundle_items, then undone.
+  /newdb-bundles/run?secret=...   same, SAVED (once only). From then on the Bundles page uses the new tables.
   /newdb-sync/run?secret=...   copies the shop-list rows changed since the last check, now. The website also does
                                this by itself every 15 minutes (SECTION 3d; Render env NEWDB_SYNC=off stops it).
 
@@ -1275,10 +1277,94 @@ def use_new_prices(conn, cur):
         return False
 
 
+# ============================================================ SECTION 3h: step 6 - bundles -> sales.bundles
+# 2026-11-30 (user: "start step 6"). Design step 6: "Move bundles and Item Master pages". Design table list:
+#   sales.bundles       <- old table bundles          (bundle offers: SKU, title, discount, listing period, status)
+#   sales.bundle_items  <- old bundles.items JSON     (products and quantities in each bundle)
+# User's choices (2026-11-30):
+#   - bundle price is worked out LIVE (current UAE prices x qty - discount); the old saved price is not copied
+#   - a SKU used twice: the older bundle keeps it, the next one gets "-2" (like the temporary product SKUs)
+#   - the bundle made only of the junk record 085715166586 is left out
+# Copied ONCE (refuses when sales.bundles already has bundles: after the move the Bundles page saves there).
+# Bundle numbers stay the same (#12 stays #12), so links like /bundle/edit/12 keep working.
+def copy_bundles(cur, report):
+    r = report["bundles"] = {}
+    if not exists(cur, "public.bundles"):
+        r["result"] = "no old table bundles - nothing to copy"
+        return
+    cur.execute("SELECT count(*) FROM sales.bundles")
+    if cur.fetchone()[0]:
+        raise RuntimeError("sales.bundles already has bundles - this copy is done once only "
+                           "(the Bundles page now saves its bundles there)")
+    cur.execute("SET LOCAL TIME ZONE 'UTC'")                          # old times were written by Render (UTC)
+    cur.execute("SELECT legacy_id, id FROM core.products WHERE legacy_id IS NOT NULL")
+    pid = dict(cur.fetchall())
+    cur.execute("""SELECT fi_record_id, uae_price FROM public.competitor_table""")
+    uae = {a: b for a, b in cur.fetchall()}
+    cur.execute("""SELECT id, title, sku, items, discount_type, discount_value, active_until, stock_check,
+                          description, airtable_id, created_by, created_at, updated_by, updated_at, bundle_price
+                     FROM public.bundles ORDER BY id""")
+    old = cur.fetchall()
+    used, renamed, skipped, price_changed = set(), [], [], []
+    bundle_rows, item_rows = [], []
+    now = datetime.now(timezone.utc)
+    for (bid, title, sku, items, dtype, dval, until, stock, desc, at_id, cby, cat, uby, uat, saved) in old:
+        items = items if isinstance(items, list) else (as_json(items) or [])
+        lines, missing = {}, []
+        for it in items:
+            it = it or {}
+            fi = it.get("fi")
+            if fi in pid:
+                lines[fi] = lines.get(fi, 0) + max(1, int(it.get("qty") or 1))
+            else:
+                missing.append(fi or it.get("sku") or "?")
+        if missing or not lines:
+            skipped.append(f"#{bid} {sku}: product not in the new tables ({', '.join(map(str, missing))[:120]})")
+            continue
+        s = text(sku) or f"BUNDLE{bid}"
+        if s.upper() in used:
+            n = 2
+            while f"{s}-{n}".upper() in used:
+                n += 1
+            renamed.append(f"#{bid}: {s} -> {s}-{n}")
+            s = f"{s}-{n}"
+        used.add(s.upper())
+        dtype = dtype if dtype in ("amount", "percent") else "amount"
+        dval = max(0.0, float(dval or 0))
+        bundle_rows.append((bid, s, text(title) or s, desc, dtype, dval, until, "active", text(at_id),
+                            psycopg2.extras.Json(stock) if stock is not None else None,
+                            cby, cat or now, uby, uat or cat or now))
+        for pos, (fi, q) in enumerate(lines.items(), 1):
+            item_rows.append((bid, pid[fi], q, pos))
+        # live price now vs the price saved when the bundle was made (for the report only)
+        total = sum(float(uae.get(fi) or 0) * q for fi, q in lines.items())
+        disc = total * dval / 100 if dtype == "percent" else dval
+        live = round(max(0.0, total - disc), 2)
+        if saved is not None and abs(live - float(saved)) >= 0.01:
+            price_changed.append(f"#{bid} {s}: saved {float(saved):.2f} -> now {live:.2f}")
+    psycopg2.extras.execute_values(cur, """
+        INSERT INTO sales.bundles (id, sku, title, description, discount_type, discount_value, active_until, status,
+                                   airtable_id, stock_check, created_by, created_at, updated_by, updated_at)
+        VALUES %s""", bundle_rows)
+    psycopg2.extras.execute_values(cur, """
+        INSERT INTO sales.bundle_items (bundle_id, product_id, qty, position) VALUES %s""", item_rows)
+    cur.execute("""SELECT setval(pg_get_serial_sequence('sales.bundles', 'id'),
+                                 GREATEST((SELECT max(id) FROM sales.bundles), 1))""")
+    r.update({"old_bundles": len(old), "copied": len(bundle_rows), "products_in_bundles": len(item_rows),
+              "not_copied": skipped, "sku_given_a_number": renamed,
+              "bundle_price": "now worked out live: current UAE price x qty - discount",
+              "live_price_differs_from_saved_price": len(price_changed),
+              "live_price_examples": example(price_changed, 10),
+              "result": "ok"})
+    log(f"[NEWDB-BUNDLES] {len(bundle_rows)} of {len(old)} bundles copied, {len(skipped)} left out, "
+        f"{len(renamed)} SKUs numbered")
+
+
 # ============================================================ SECTION 4: counts
 V2_TABLES = ["ops.users", "ops.settings", "ops.run_state", "core.brands", "core.option_values", "core.products",
              "core.product_listings", "core.stock_levels", "core.cost_history", "competitor.shops",
-             "competitor.listings", "competitor.matches", "pricing.product_rules"]
+             "competitor.listings", "competitor.matches", "pricing.product_rules", "sales.bundles",
+             "sales.bundle_items"]
 
 
 def counts(cur):
@@ -1296,7 +1382,8 @@ def counts(cur):
 JOB_NAMES = {"all": "steps 1 + 2", "cost": "Airtable cost -> core.cost_history",
              "shops": "step 3: shop lists -> competitor.listings",
              "matches": "step 4: links -> competitor.matches",
-             "compare": "step 5: old vs new suggested price"}
+             "compare": "step 5: old vs new suggested price",
+             "bundles": "step 6: bundles -> sales.bundles"}
 
 
 def job(save, kind="all", shops=None):
@@ -1324,6 +1411,8 @@ def job(save, kind="all", shops=None):
             copy_matches(cur, report, shops)
         elif kind == "compare":
             compare_prices(cur, report, ignore_age=bool(shops))
+        elif kind == "bundles":
+            copy_bundles(cur, report)
         else:
             apply_migrations(cur, report)            # step 1 and step 2 in ONE transaction:
             copy_reference_data(cur, report)         # any error -> nothing at all is saved
@@ -1334,7 +1423,8 @@ def job(save, kind="all", shops=None):
         else:
             conn.rollback()
             again = {"all": "/newdb/run", "cost": "/newdb-cost/run", "shops": "/newdb-shops/run",
-                     "matches": "/newdb-matches/run", "compare": None}[kind]
+                     "matches": "/newdb-matches/run", "compare": None,
+                     "bundles": "/newdb-bundles/run"}[kind]
             report["result"] = (f"TEST OK - everything undone, nothing saved. Open {again} to save." if again
                                 else "DONE - comparison only, nothing changed")
         status["state"] = "done"
@@ -1444,6 +1534,18 @@ def newdb_compare_run():
     return start(save=False, kind="compare", shops=request.args.get("ignore_age") == "1" or None)
 
 
+@newdb_bp.route("/newdb-bundles/test")
+def newdb_bundles_test():
+    """Step 6: old bundles -> sales.bundles + sales.bundle_items, then undone (nothing saved)."""
+    return start(save=False, kind="bundles")
+
+
+@newdb_bp.route("/newdb-bundles/run")
+def newdb_bundles_run():
+    """Step 6, saved (once). After this the Bundles page reads and saves the new tables (bundle.py)."""
+    return start(save=True, kind="bundles")
+
+
 @newdb_bp.route("/newdb-sync/run")
 def newdb_sync_run():
     """Copy the changed shop-list rows NOW (the same thing the automatic check does every SYNC_MINUTES)."""
@@ -1467,7 +1569,8 @@ def newdb_status():
     try:
         conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")
         cur = conn.cursor()
-        for label, job_name in (("last_compare", JOB_NAMES["compare"]),
+        for label, job_name in (("last_bundles", JOB_NAMES["bundles"]),
+                                ("last_compare", JOB_NAMES["compare"]),
                                 ("last_matches", JOB_NAMES["matches"]),
                                 ("last_shop_lists", JOB_NAMES["shops"]),
                                 ("last_cost_import", JOB_NAMES["cost"]),
