@@ -179,6 +179,8 @@ def discount_save():
         cur.execute("""INSERT INTO app_settings (key, value, updated_by) VALUES (%s, %s, %s)
                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by,
                                                        updated_at = NOW()""", (SETTING_KEY, str(rate), user))
+        import newdb                                       # 2026-12-01: same rate in the new tables at once
+        newdb.mirror_price_settings_safe(cur, "DISCOUNT")
         conn.commit()
     finally:
         cur.close()
@@ -351,6 +353,8 @@ def brand_discount_save():
                            ON CONFLICT (brand_key) DO UPDATE SET brand = EXCLUDED.brand, rate = EXCLUDED.rate,
                                updated_by = EXCLUDED.updated_by, updated_at = NOW()""",
                         (b.lower(), b, rate, user))
+        import newdb                                       # 2026-12-01: same brand rates in the new tables at once
+        newdb.mirror_price_settings_safe(cur, "DISCOUNT-BRAND")
         conn.commit()
     finally:
         cur.close()
@@ -373,6 +377,8 @@ def brand_discount_remove():
         cur.execute(BRAND_CREATE)
         cur.execute("DELETE FROM brand_discount WHERE brand_key = %s RETURNING brand", (key,))
         row = cur.fetchone()
+        import newdb                                       # 2026-12-01: brand back to the common rate in the new tables
+        newdb.mirror_price_settings_safe(cur, "DISCOUNT-BRAND")
         conn.commit()
     finally:
         cur.close()

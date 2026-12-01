@@ -547,6 +547,58 @@ def mirror_rules_safe(cur, fid, tag):
         log(f"[{tag}] {fid}: new tables not updated now ({str(ex).strip()[:150]}) -> the 15-minute sync does it")
 
 
+
+# 2026-12-01 (user: "When an admin saves the discount rate, a brand rate or automatic brands, copy it to the new database straight away")
+# The discount rate (app_settings), brand rates (brand_discount) and automatic brands (brand_automation) were copied
+# to the new tables only ONCE (step 2), so the Competitor table page (new prices) kept the old rate.
+# mirror_price_settings() copies all three again: right after each Save (discount_rate.py, app.py /automate/save)
+# and in the 15-minute sync. Only values that really differ are written. A brand that is not in core.brands
+# (e.g. the junk record "085715166586") is left out.
+def mirror_price_settings(cur):
+    """Returns {"discount_pct": 0/1, "brand_rates": n, "automatic_brands": n} = rows changed. Does NOT commit."""
+    if db_name() == PRODUCTION_DB or not exists(cur, "ops.settings") or not exists(cur, "core.brands"):
+        return {}
+    out = {}
+    if exists(cur, "public.app_settings"):
+        cur.execute("""INSERT INTO ops.settings AS s (key, value, updated_by, updated_at)
+                       SELECT 'discount_pct', to_jsonb(a.value::numeric), a.updated_by, now()
+                         FROM public.app_settings a
+                        WHERE a.key = 'discount_rate' AND a.value ~ '^[0-9]+([.][0-9]+)?$'
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by,
+                                                       updated_at = now()
+                       WHERE (s.value #>> '{}')::numeric IS DISTINCT FROM (EXCLUDED.value #>> '{}')::numeric""")
+        out["discount_pct"] = cur.rowcount
+    if exists(cur, "public.brand_discount"):
+        cur.execute("""UPDATE core.brands b SET discount_pct = d.rate, updated_by = 'sync'
+                         FROM (SELECT b2.id, (SELECT x.rate FROM public.brand_discount x
+                                               WHERE x.brand_key = lower(trim(b2.name::text))) AS rate
+                                 FROM core.brands b2) d
+                        WHERE d.id = b.id AND b.discount_pct IS DISTINCT FROM d.rate""")
+        out["brand_rates"] = cur.rowcount
+    if exists(cur, "public.brand_automation"):
+        cur.execute("""UPDATE core.brands b SET auto_price = d.auto, updated_by = 'sync'
+                         FROM (SELECT b2.id, COALESCE((SELECT bool_or(a.auto) FROM public.brand_automation a
+                                                        WHERE lower(trim(a.brand)) = lower(b2.name::text)), FALSE) AS auto
+                                 FROM core.brands b2) d
+                        WHERE d.id = b.id AND b.auto_price IS DISTINCT FROM d.auto""")
+        out["automatic_brands"] = cur.rowcount
+    return out
+
+
+def mirror_price_settings_safe(cur, tag):
+    """mirror_price_settings() for a Save button: a problem is logged and undone (SAVEPOINT), the Save itself
+    always works; the 15-minute sync copies it later."""
+    cur.execute("SAVEPOINT mirror_settings")
+    try:
+        n = mirror_price_settings(cur)
+        cur.execute("RELEASE SAVEPOINT mirror_settings")
+        if any(n.values()):
+            log(f"[{tag}] also saved in the new tables: {n}")
+    except Exception as ex:
+        cur.execute("ROLLBACK TO SAVEPOINT mirror_settings")
+        log(f"[{tag}] new tables not updated now ({str(ex).strip()[:150]}) -> the 15-minute sync does it")
+
+
 def copy_users(cur, report):
     data = []
     for u, pw, role, active, by, at, last, fails, locked in rows(
@@ -957,6 +1009,7 @@ def sync_shop_lists_once():
                                       if v.get("changed")}
         # 2026-12-01 (user: "yes fix it"): LOP / MOP / Skip automatic price follow the old table too
         state["lop_mop_skip_changed"] = mirror_rules(cur)
+        state["price_settings_changed"] = mirror_price_settings(cur)   # discount rate, brand rates, automatic brands
         cur.execute("""INSERT INTO ops.run_state (run_code, state, updated_by) VALUES (%s, %s, 'newdb sync')
                        ON CONFLICT (run_code) DO UPDATE SET state = EXCLUDED.state, updated_by = EXCLUDED.updated_by,
                                                             updated_at = now()""",

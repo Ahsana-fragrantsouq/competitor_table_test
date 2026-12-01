@@ -3196,6 +3196,8 @@ def automate_save_route():
                          AND uae_price IS DISTINCT FROM suggested_price AND """ + skip_auto.NOT_SKIPPED_SQL,
                     ([b.lower() for b in auto],))
         to_update = cur.fetchone()[0]
+        import newdb                                         # 2026-12-01: automatic brands in the new tables at once
+        newdb.mirror_price_settings_safe(cur, "AUTOMATE")
         conn.commit()
     finally:
         cur.close()
