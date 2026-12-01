@@ -2901,6 +2901,10 @@ def least_for(cur, fid):
 def ct_suggestion_route():
     """OK / Not OK buttons next to a suggestion link on /competitors.
     Body (JSON): {"fi_record_id": "recXXX", "shop": "samawa" | "ff" | "vp", "action": "ok" | "notok"}"""
+    # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
+    if g.get("role") != "admin":                             # same check as auth.is_admin()
+        log(f"[SUGGESTION] Refused: {g.get('user')} is not an admin")
+        return jsonify({"ok": False, "error": "Only admins can answer suggestions."}), 403
     body = request.get_json(silent=True) or {}
     fid, shop, action = str(body.get("fi_record_id") or ""), body.get("shop"), body.get("action")
     if shop not in SUGGESTION_SHOPS or action not in ("ok", "notok") or not fid.startswith(OWN_ID_PREFIXES):
