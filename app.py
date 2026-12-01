@@ -3170,6 +3170,10 @@ def auto_apply(brands=None, reason=""):
 def automate_save_route():
     """'Update all' on /settings/automate. Body: {"auto": [brands ticked], "manual": [brands unticked]}.
     Saves the choice, then updates the newly automatic brands' prices in Airtable in the background."""
+    # QA FIX H1 (2026-12-01, user: "fix H1"): only admins may switch brands to automatic (it changes store prices).
+    if g.get("role") != "admin":                             # same check as auth.is_admin()
+        log(f"[AUTOMATE] Refused: {g.get('user')} is not an admin")
+        return jsonify({"ok": False, "error": "Only admins can change automatic brands."}), 403
     body = request.get_json(silent=True) or {}
     auto = [str(b).strip() for b in body.get("auto") or [] if str(b).strip()]
     manual = [str(b).strip() for b in body.get("manual") or [] if str(b).strip()]
