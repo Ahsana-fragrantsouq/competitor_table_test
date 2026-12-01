@@ -489,6 +489,64 @@ def copy_rules(cur, report, product_ids):
                                "not_copied_lop_above_mop": bad, "not_copied_product_not_in_item_master": no_product}
 
 
+
+# 2026-12-01 (user: "yes fix it", after "after save it changes to 90 but after refresh again changes to 80"):
+# LOP / MOP / Skip automatic price were copied into pricing.product_rules only ONCE (step 2). Saves on the product
+# card only change the old competitor_table, so the Competitor table page (new prices) kept the old limits.
+# mirror_rules() copies them again: right after every Save on the card (price_limits.py, skip_auto.py) and in the
+# 15-minute sync (sync_shop_lists_once) for anything changed elsewhere. Only rows that really differ are written.
+# A rule made by the new tables with lop_source 'cost' keeps 'cost' while the old table has no LOP.
+# LOP above MOP is not copied (the new table refuses it; the card refuses it too).
+RULES_MIRROR_SQL = """
+INSERT INTO pricing.product_rules AS r (product_id, lop, lop_source, mop, no_auto, limits_by, limits_at,
+                                        no_auto_by, no_auto_at)
+SELECT p.id, ct.lop, CASE WHEN ct.lop IS NOT NULL THEN 'manual' ELSE 'none' END, ct.mop,
+       COALESCE(ct.no_auto, FALSE), ct.limits_by, ct.limits_at, ct.no_auto_by, ct.no_auto_at
+  FROM public.competitor_table ct
+  JOIN core.products p ON p.legacy_id = ct.fi_record_id
+ WHERE (ct.lop IS NULL OR ct.mop IS NULL OR ct.lop <= ct.mop)
+   AND (ct.lop IS NOT NULL OR ct.mop IS NOT NULL OR COALESCE(ct.no_auto, FALSE)
+        OR EXISTS (SELECT 1 FROM pricing.product_rules x WHERE x.product_id = p.id))
+   {where}
+ON CONFLICT (product_id) DO UPDATE SET
+  lop = EXCLUDED.lop,
+  lop_source = CASE WHEN EXCLUDED.lop IS NOT NULL THEN 'manual'
+                    WHEN r.lop_source = 'cost' THEN 'cost' ELSE 'none' END,
+  mop = EXCLUDED.mop, no_auto = EXCLUDED.no_auto,
+  limits_by = EXCLUDED.limits_by, limits_at = EXCLUDED.limits_at,
+  no_auto_by = EXCLUDED.no_auto_by, no_auto_at = EXCLUDED.no_auto_at
+WHERE (r.lop, r.mop, r.no_auto) IS DISTINCT FROM (EXCLUDED.lop, EXCLUDED.mop, EXCLUDED.no_auto)
+   OR (EXCLUDED.lop IS NOT NULL AND r.lop_source <> 'manual')"""
+
+
+def mirror_rules(cur, fid=None):
+    """Copy LOP / MOP / Skip automatic price from the old competitor_table into pricing.product_rules.
+    fid = one product (after a Save on the card), None = every product (15-minute sync).
+    Returns the number of rows written. Does nothing on the production database or before step 2 was saved.
+    Does NOT commit (the caller commits)."""
+    if db_name() == PRODUCTION_DB or not exists(cur, "pricing.product_rules"):
+        return 0
+    if fid:
+        cur.execute(RULES_MIRROR_SQL.format(where="AND ct.fi_record_id = %s"), (fid,))
+    else:
+        cur.execute(RULES_MIRROR_SQL.format(where=""))
+    return cur.rowcount
+
+
+def mirror_rules_safe(cur, fid, tag):
+    """mirror_rules() for ONE product, called by the card's Save. A problem is logged and undone (SAVEPOINT),
+    so the Save itself always works; the 15-minute sync copies it later."""
+    cur.execute("SAVEPOINT mirror_rules")
+    try:
+        n = mirror_rules(cur, fid)
+        cur.execute("RELEASE SAVEPOINT mirror_rules")
+        if n:
+            log(f"[{tag}] {fid}: LOP / MOP / Skip also saved in the new tables (pricing.product_rules)")
+    except Exception as ex:
+        cur.execute("ROLLBACK TO SAVEPOINT mirror_rules")
+        log(f"[{tag}] {fid}: new tables not updated now ({str(ex).strip()[:150]}) -> the 15-minute sync does it")
+
+
 def copy_users(cur, report):
     data = []
     for u, pw, role, active, by, at, last, fails, locked in rows(
@@ -897,6 +955,8 @@ def sync_shop_lists_once():
             copy_matches(cur, mrep, None)
             state["links_changed"] = {k: v.get("changed") for k, v in mrep.get("shops", {}).items()
                                       if v.get("changed")}
+        # 2026-12-01 (user: "yes fix it"): LOP / MOP / Skip automatic price follow the old table too
+        state["lop_mop_skip_changed"] = mirror_rules(cur)
         cur.execute("""INSERT INTO ops.run_state (run_code, state, updated_by) VALUES (%s, %s, 'newdb sync')
                        ON CONFLICT (run_code) DO UPDATE SET state = EXCLUDED.state, updated_by = EXCLUDED.updated_by,
                                                             updated_at = now()""",

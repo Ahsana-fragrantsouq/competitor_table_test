@@ -180,6 +180,9 @@ def limits_save():
             return jsonify({"ok": False, "error": "Product not found"}), 404
         # TRIGGER 2: new LOP / MOP -> least + suggested price of this product recalculated at once (price_triggers.py)
         price_triggers.on_limits_change(cur, fid, user)
+        # 2026-12-01 (user: "yes fix it"): the same LOP / MOP also in the new tables, so the page shows it after refresh
+        import newdb
+        newdb.mirror_rules_safe(cur, fid, "LIMITS")
         cur.execute("SELECT suggested_price, least_price, least_priced_website, LOWER(brand), uae_price, "
                     "COALESCE(no_auto, FALSE) FROM competitor_table WHERE fi_record_id = %s", (fid,))
         sugg, least, site, brand, ours, skipped = cur.fetchone()
