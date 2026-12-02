@@ -218,7 +218,7 @@ HIST_HTML = """<!doctype html><html><head><title>Change history</title>
        --green:#8cc58c;--red:#e0806c}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
- .page{max-width:1100px;margin:0 auto;padding:22px 16px 40px}
+ .page{max-width:920px;margin:0 auto;padding:22px 18px 40px}   /* same width as the other pages */
  h1{font-size:26px;margin:4px 0 14px}
  {{ nav_css|safe }}
  form.f{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px}
@@ -235,7 +235,7 @@ HIST_HTML = """<!doctype html><html><head><title>Change history</title>
  .rec a{color:var(--gold);text-decoration:none} .rec small{display:block;color:var(--muted)}
  .chg{margin:1px 0} .chg b{color:var(--muted);font-weight:500} .old{color:var(--red);text-decoration:line-through}
  .new{color:var(--green)} .pager a{color:var(--gold);margin-right:12px}
- .none{color:var(--muted);padding:20px 0}
+ .none{color:var(--muted);padding:40px 0;text-align:center}
 </style></head><body>
 {{ nav_html|safe }}
 <div class="page">
