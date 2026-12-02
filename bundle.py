@@ -130,7 +130,10 @@ def new_load(cur, bid=None, q=None):
     rows = [dict(r) for r in cur.fetchall()]
     if not rows:
         return []
-    cur.execute("""SELECT bi.bundle_id, bi.qty, p.legacy_id AS fi, p.sku, p.product_name
+    # last_price: our UAE price kept in the new tables even after an Item Master delete (M5 below)
+    cur.execute("""SELECT bi.bundle_id, bi.qty, p.legacy_id AS fi, p.sku, p.product_name,
+                          (SELECT pl.price FROM core.product_listings pl
+                            WHERE pl.product_id = p.id AND pl.channel_code = 'web_uae') AS last_price
                      FROM sales.bundle_items bi JOIN core.products p ON p.id = bi.product_id
                     WHERE bi.bundle_id = ANY(%s) ORDER BY bi.bundle_id, bi.position""", ([r["id"] for r in rows],))
     lines = cur.fetchall()
@@ -139,9 +142,12 @@ def new_load(cur, bid=None, q=None):
     by_bundle = {}
     for l in lines:
         p = now.get(l["fi"]) or {}
+        # QA FIX M5 (2026-12-02, user: "no need to delete or change price"): a product deleted from Item Master
+        # keeps its last UAE price, so the bundle price does not change (it was counted as AED 0 before).
+        price = p.get("price") if p else (float(l["last_price"]) if l["last_price"] is not None else None)
         by_bundle.setdefault(l["bundle_id"], []).append(
             {"fi": l["fi"], "sku": p.get("sku") or l["sku"], "name": p.get("name") or l["product_name"],
-             "qty": int(l["qty"]), "price": p.get("price") or 0.0, "image": p.get("image")})
+             "qty": int(l["qty"]), "price": price or 0.0, "image": p.get("image")})
     for b in rows:
         b["items"] = by_bundle.get(b["id"], [])
         total = sum(money(it["price"]) * it["qty"] for it in b["items"])
@@ -767,9 +773,10 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       <small>was AED {{ '%.2f' % b.total_price }} · discount {% if b.discount_type == 'percent' %}{{ '%g' % b.discount_value }}% = {% endif %}AED {{ '%.2f' % b.discount_aed }}</small></div>
   </div>
   <ul class="items">
-    {% for it in b['items'] %}<li><span>{{ it.qty }} x {{ it.name }} <span class="sku">({{ it.sku }})</span></span>
+    {% for it in b['items'] %}<li><span>{{ it.qty }} x {{ it.name }} <span class="sku">({{ it.sku }})</span>{% if it.deleted %} <b style="color:#e5484d">{{ it.deleted }}</b>{% endif %}</span>
       <span class="muted">AED {{ '%.2f' % (it.price * it.qty) }}</span></li>{% endfor %}
   </ul>
+  {% if b.deleted_items %}<p style="color:#e5484d;font-size:14px;margin:6px 0">Warning: {{ b.deleted_items|length }} product{{ '' if b.deleted_items|length == 1 else 's' }} in this bundle {{ 'was' if b.deleted_items|length == 1 else 'were' }} deleted, so the bundle stock is 0. The bundle price is unchanged.</p>{% endif %}
   <div class="foot">
     <p class="muted" style="font-size:13px;margin:0">Added by {{ b.created_by or '-' }} on {{ b.created_at.strftime('%d %b %Y, %H:%M') }}{% if b.updated_at %} · changed by {{ b.updated_by or '-' }} on {{ b.updated_at.strftime('%d %b %Y, %H:%M') }}{% endif %}</p>
     {# Edit (admins) -> /bundle/edit/<id> = the form filled in; Remove: confirm box -> POST /bundle/delete -> card disappears #}
@@ -919,12 +926,34 @@ def bundle_list():
         if fis:                                              # our stock of every product in the bundles
             cur.execute("SELECT fi_record_id, our_stock_qty FROM competitor_table WHERE fi_record_id = ANY(%s)", (fis,))
             stock_of = {r["fi_record_id"]: r["our_stock_qty"] for r in cur.fetchall()}
+        # QA FIX M5 (2026-12-02, user: "if a product in bundle delete or its stock become zero, bundle stock be zero
+        # ... if an item from a bundle is deleted, then show a flag that item is deleted"; deleted = "Either place").
+        # A product counts as DELETED when it is
+        #   - deleted in Item Master (no longer in item_master), or
+        #   - deleted on the website: it has a Shopify id in Item Master but was NOT found on the website at the last
+        #     "load our links" refresh (competitor_table.our_link empty).
+        # Either way: flag on the item + bundle stock 0. The bundle price is not changed. Old and new tables.
+        gone = {}
+        if fis:
+            cur.execute("""SELECT f.fi, im.fi_record_id IS NOT NULL AS in_im,
+                                  COALESCE(TRIM(im.shopify_id), '') <> '' AND ct.our_link IS NULL AS off_site
+                             FROM unnest(%s::text[]) AS f(fi)
+                             LEFT JOIN item_master im ON im.fi_record_id = f.fi
+                             LEFT JOIN competitor_table ct ON ct.fi_record_id = f.fi""", (fis,))
+            for r in cur.fetchall():
+                if not r["in_im"]:
+                    gone[r["fi"]] = "DELETED in Item Master"
+                elif r["off_site"]:
+                    gone[r["fi"]] = "DELETED from the website"
     finally:
         conn.close()
     today = today_ae()
     for b in rows:
+        for it in b["items"] or []:
+            it["deleted"] = gone.get(it.get("fi"))
+        b["deleted_items"] = [it.get("name") for it in b["items"] or [] if it["deleted"]]
         b["ended"] = bool(b.get("active_until") and today > b["active_until"])
-        b["stock"] = bundle_stock(b["items"], stock_of, b.get("active_until"), today)
+        b["stock"] = 0 if b["deleted_items"] else bundle_stock(b["items"], stock_of, b.get("active_until"), today)
     for b in rows:                                           # numbers for the template
         for k in ("total_price", "discount_value", "discount_aed", "bundle_price"):
             b[k] = float(b[k] or 0)
