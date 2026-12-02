@@ -122,7 +122,9 @@ def write(cur, table, record_id, old, new, by=None, action=None):
             return False                                   # saved, but nothing really changed
         old, new = {k: old.get(k) for k in keys}, {k: new.get(k) for k in keys}
     elif old is not None:
-        old = {k: v for k, v in old.items() if k not in SKIP_FIELDS and v is not None and v != ""}
+        # 2026-12-02 (user: "yes fix it"): a REMOVED row shows only real data - "no" (False) values such as the
+        # ~25 empty "<shop> stock: no" fields of a Competitor table card are left out (an ADDED row still shows them)
+        old = {k: v for k, v in old.items() if k not in SKIP_FIELDS and v is not None and v != "" and v is not False}
     else:
         new = {k: v for k, v in new.items() if k not in SKIP_FIELDS and v is not None and v != ""}
     c = cur.connection.cursor()
