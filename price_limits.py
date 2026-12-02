@@ -26,6 +26,7 @@ Used by:
 
 from flask import Blueprint, request, jsonify, g
 from auth import is_admin
+import audit                                    # QA FIX M6: change history
 
 from suggested_price import apply_lop_mop      # THE LOP / MOP rule (suggested_price.py SECTION 3)
 import price_triggers                          # TRIGGER 2: recalculate the product after Save (price_triggers.py)
@@ -179,6 +180,7 @@ def limits_save():
     cur = conn.cursor()
     try:
         cur.execute(HOOKS["create_sql"])                 # makes sure the lop / mop columns exist
+        ch = audit.track(cur, "competitor_table", "fi_record_id", fid)     # QA FIX M6: change history
         cur.execute("""UPDATE competitor_table SET lop = %s, mop = %s, limits_by = %s, limits_at = NOW()
                        WHERE fi_record_id = %s""", (lop, mop, user, fid))
         if cur.rowcount == 0:
@@ -188,6 +190,7 @@ def limits_save():
         # 2026-12-01 (user: "yes fix it"): the same LOP / MOP also in the new tables, so the page shows it after refresh
         import newdb
         newdb.mirror_rules_safe(cur, fid, "LIMITS")
+        ch.done()                                        # QA FIX M6: LOP / MOP (+ new suggested price) in the history
         cur.execute("SELECT suggested_price, least_price, least_priced_website, LOWER(brand), uae_price, "
                     "COALESCE(no_auto, FALSE) FROM competitor_table WHERE fi_record_id = %s", (fid,))
         sugg, least, site, brand, ours, skipped = cur.fetchone()

@@ -445,8 +445,11 @@ def users_add():
     if db_user(name):
         return back(error=f"User '{name}' already exists.")
     conn, cur = users_db()
+    import audit                                            # QA FIX M6: change history (password never written)
+    ch = audit.track(cur, "app_users", "username", name)
     cur.execute("INSERT INTO app_users (username, password_hash, role, created_by) VALUES (%s, %s, %s, %s)",
                 (name, generate_password_hash(pw), role, g.user))
+    ch.done()
     conn.commit()
     cur.close()
     conn.close()
@@ -466,6 +469,8 @@ def users_password(name):
     conn, cur = users_db()
     cur.execute("UPDATE app_users SET password_hash = %s, failed_logins = 0, locked_until = NULL "
                 "WHERE username = %s", (generate_password_hash(pw), name))         # new password also unlocks
+    import audit                                            # QA FIX M6: only "password changed", never the password
+    audit.write(cur, "app_users", name, {"password": "(old)"}, {"password": "changed"})
     conn.commit()
     cur.close()
     conn.close()
@@ -489,7 +494,10 @@ def users_role(name):
         cur.close(); conn.close()
         auth_log(f"[USERS] Refused: '{name}' is the last admin")
         return back(error=f"'{name}' is the last admin - make another admin first.")
+    import audit                                            # QA FIX M6: change history
+    ch = audit.track(cur, "app_users", "username", name)
     cur.execute("UPDATE app_users SET role = %s WHERE username = %s", (role, name))
+    ch.done()
     conn.commit()
     cur.close()
     conn.close()
@@ -512,8 +520,11 @@ def users_active(name):
         cur.close(); conn.close()
         auth_log(f"[USERS] Refused: '{name}' is the last admin")
         return back(error=f"'{name}' is the last admin - make another admin first.")
+    import audit                                            # QA FIX M6: change history
+    ch = audit.track(cur, "app_users", "username", name)
     cur.execute("UPDATE app_users SET active = %s, failed_logins = 0, locked_until = NULL "
                 "WHERE username = %s", (active, name))                             # Enable also unlocks
+    ch.done()
     conn.commit()
     cur.close()
     conn.close()
@@ -535,7 +546,10 @@ def users_delete(name):
         cur.close(); conn.close()
         auth_log(f"[USERS] Refused: '{name}' is the last admin")
         return back(error=f"'{name}' is the last admin - make another admin first.")
+    import audit                                            # QA FIX M6: change history
+    ch = audit.track(cur, "app_users", "username", name)
     cur.execute("DELETE FROM app_users WHERE username = %s", (name,))
+    ch.done()
     conn.commit()
     cur.close()
     conn.close()

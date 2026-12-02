@@ -32,6 +32,7 @@ import psycopg2
 import psycopg2.extras
 from flask import Blueprint, request, render_template_string, g, redirect
 from auth import is_admin
+import audit                                    # QA FIX M6: change history
 
 discount_bp = Blueprint("discount_rate", __name__)
 
@@ -176,11 +177,13 @@ def discount_save():
     cur = conn.cursor()
     try:
         cur.execute(SETTINGS_CREATE)
+        ch = audit.track(cur, "app_settings", "key", SETTING_KEY)      # QA FIX M6: change history
         cur.execute("""INSERT INTO app_settings (key, value, updated_by) VALUES (%s, %s, %s)
                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by,
                                                        updated_at = NOW()""", (SETTING_KEY, str(rate), user))
         import newdb                                       # 2026-12-01: same rate in the new tables at once
         newdb.mirror_price_settings_safe(cur, "DISCOUNT")
+        ch.done()
         conn.commit()
     finally:
         cur.close()
@@ -348,6 +351,7 @@ def brand_discount_save():
     cur = conn.cursor()
     try:
         cur.execute(BRAND_CREATE)
+        audit_done = audit.track_many(cur, "brand_discount", "brand_key", [b.lower() for b in picked])  # QA FIX M6
         for b in picked:
             cur.execute("""INSERT INTO brand_discount (brand_key, brand, rate, updated_by) VALUES (%s, %s, %s, %s)
                            ON CONFLICT (brand_key) DO UPDATE SET brand = EXCLUDED.brand, rate = EXCLUDED.rate,
@@ -355,6 +359,7 @@ def brand_discount_save():
                         (b.lower(), b, rate, user))
         import newdb                                       # 2026-12-01: same brand rates in the new tables at once
         newdb.mirror_price_settings_safe(cur, "DISCOUNT-BRAND")
+        audit_done()
         conn.commit()
     finally:
         cur.close()
@@ -375,7 +380,9 @@ def brand_discount_remove():
     cur = conn.cursor()
     try:
         cur.execute(BRAND_CREATE)
+        ch = audit.track(cur, "brand_discount", "brand_key", key)      # QA FIX M6: change history
         cur.execute("DELETE FROM brand_discount WHERE brand_key = %s RETURNING brand", (key,))
+        ch.done()
         row = cur.fetchone()
         import newdb                                       # 2026-12-01: brand back to the common rate in the new tables
         newdb.mirror_price_settings_safe(cur, "DISCOUNT-BRAND")

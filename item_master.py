@@ -571,6 +571,8 @@ IM_HTML = """<!doctype html><html><head><title>Item Master - Competitors</title>
       {# Create in website - only ON when there is a description (shopify_create.py WEB_HTML) #}
       @@WEB_HTML@@
       </div>
+      {# QA FIX M6 (2026-12-02): who changed this product, when, old -> new (audit.py, page /history) #}
+      {% if admin %}<a href="/history?record={{ r.fi_record_id|urlencode }}" target="_blank" style="font-size:13px">Change history</a>{% endif %}
     </div>
   </div>
   <div class="meta">{% if r.brand %}Brand <b>{{ r.brand }}</b>{% endif %}{% if r.brand and r.sku %} · {% endif %}{% if r.sku %}SKU <b>{{ r.sku }}</b>{% endif %}{% if r.barcode and (r.brand or r.sku) %} · {% endif %}{% if r.barcode %}Barcode <b>{{ r.barcode }}</b>{% endif %}</div>
@@ -741,7 +743,15 @@ def item_master_edit():
     conn = _hooks["connect"]()
     try:
         ensure_table(conn)
+        import audit                                    # QA FIX M6: change history (Item Master + card)
+        acur = conn.cursor()
+        ch_im = audit.track(acur, "item_master", "fi_record_id", fid)
+        ch_ct = audit.track(acur, "competitor_table", "fi_record_id", fid)
         changed, added, err = item_edit.save_edit(conn, fid, body.get("fields") or {}, g.get("user"))
+        if not err:
+            ch_im.done()
+            ch_ct.done()
+            conn.commit()
         shopify = airtable = None
         if not err and body.get("to_shopify"):          # "Update in shopify" ticked (item_edit.py SECTION 5)
             shopify = item_edit.shopify_update(conn, fid, changed)   # changed prices only are sent
@@ -792,6 +802,8 @@ def item_master_delete():
     try:
         cur = conn.cursor()
         cur.execute(DELETED_CREATE)
+        import audit                                    # QA FIX M6: change history (what was deleted)
+        ch = audit.track(cur, "item_master", "fi_record_id", fid)
         cur.execute("DELETE FROM item_master WHERE fi_record_id = %s RETURNING sku, product_name", (fid,))
         row = cur.fetchone()
         if not row:
@@ -805,6 +817,7 @@ def item_master_delete():
         cur.execute("INSERT INTO item_master_deleted (fi_record_id, sku, product_name, deleted_by) VALUES (%s, %s, %s, %s) "
                     "ON CONFLICT (fi_record_id) DO UPDATE SET deleted_by = EXCLUDED.deleted_by, deleted_at = NOW()",
                     (fid, row[0], row[1], g.get("user")))
+        ch.done()
         conn.commit()
     finally:
         conn.close()
@@ -840,10 +853,13 @@ def item_master_give_sku():
         if not sku:
             conn.rollback()
             return jsonify({"ok": False, "error": why}), 400
+        import audit                                    # QA FIX M6: change history
+        ch = audit.track(cur, "item_master", "fi_record_id", fid)
         cur.execute("UPDATE item_master SET sku = %s WHERE fi_record_id = %s", (sku, fid))
         cur.execute("SELECT to_regclass('competitor_table') IS NOT NULL")
         if cur.fetchone()[0]:
             cur.execute("UPDATE competitor_table SET sku = %s WHERE fi_record_id = %s", (sku, fid))
+        ch.done()
         conn.commit()
     except Exception as ex:
         conn.rollback()

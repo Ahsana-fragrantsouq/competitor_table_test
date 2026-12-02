@@ -196,10 +196,13 @@ def stock_save():
             conn.rollback()                          # lets the rows go again
             log(f"[STOCK-EDIT] {fid}: NOT updated - {info}")
             return jsonify({"ok": False, "error": info}), 502
+        import audit                                 # QA FIX M6: change history
+        ch = audit.track(cur, "competitor_table", "fi_record_id", fid)
         cur.execute("UPDATE competitor_table SET our_stock_qty = %s, our_stock = %s, updated_at = NOW() "
                     "WHERE fi_record_id = %s", (qty, qty > 0, fid))
         if has_im:
             cur.execute("UPDATE item_master SET stock_qty = %s WHERE fi_record_id = %s", (qty, fid))
+        ch.done()
         conn.commit()
     except Exception as ex:
         conn.rollback()
