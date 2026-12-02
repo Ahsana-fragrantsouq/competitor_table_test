@@ -804,6 +804,10 @@ def item_master_delete():
         cur.execute(DELETED_CREATE)
         import audit                                    # QA FIX M6: change history (what was deleted)
         ch = audit.track(cur, "item_master", "fi_record_id", fid)
+        ch_ct = None                                    # 2026-12-02: the Competitor table card removed with it too
+        cur.execute("SELECT to_regclass('competitor_table') IS NOT NULL")
+        if cur.fetchone()[0]:
+            ch_ct = audit.track(cur, "competitor_table", "fi_record_id", fid)
         cur.execute("DELETE FROM item_master WHERE fi_record_id = %s RETURNING sku, product_name", (fid,))
         row = cur.fetchone()
         if not row:
@@ -818,6 +822,8 @@ def item_master_delete():
                     "ON CONFLICT (fi_record_id) DO UPDATE SET deleted_by = EXCLUDED.deleted_by, deleted_at = NOW()",
                     (fid, row[0], row[1], g.get("user")))
         ch.done()
+        if ch_ct:
+            ch_ct.done()
         conn.commit()
     finally:
         conn.close()

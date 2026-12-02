@@ -156,6 +156,12 @@ class track:
         self.cur, self.table, self.key_col, self.key = cur, table, key_col, key
         self.record_id = record_id if record_id is not None else key
         try:
+            # 2026-12-02 (user chose "Least / suggested price" for the history): the database trigger C
+            # (db_triggers.py) records least / suggested price changes made WITHOUT a person. A save button records
+            # them itself (in its own row), so for the rest of this save the trigger is told to stay quiet.
+            c = cur.connection.cursor()
+            c.execute("SELECT set_config('audit.by_app', '1', true)")
+            c.close()
             self.before = snap(cur, table, key_col, key)
         except Exception as ex:
             log(f"[AUDIT] {table} {key}: could not read the row before the change ({str(ex)[:120]})")

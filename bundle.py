@@ -1297,6 +1297,7 @@ def bundle_airtable_load():
                 if cur.fetchone():
                     skipped.append(f"{name}: same SKU {v['sku']} as a bundle already in the list - duplicate not loaded")
                     continue
+                before = audit_view(conn, rid)               # 2026-12-02: Change history (audit.py)
                 try:
                     new_write(cur, rid, {"title": v["title"], "sku": v["sku"],
                                          "discount_type": v["dtype"], "discount_value": v["dval"],
@@ -1305,6 +1306,14 @@ def bundle_airtable_load():
                 except BundleError as ex:
                     skipped.append(f"{name}: {ex}")
                     continue
+                import audit
+                bid = rid
+                if bid is None:
+                    cur.execute("SELECT id FROM sales.bundles WHERE airtable_id = %s", (b["airtable_id"],))
+                    got = cur.fetchone()
+                    bid = got["id"] if got else None
+                if bid is not None:
+                    audit.write(cur, "bundles", bid, before, audit_view(conn, bid))
                 if rid:
                     updated += 1
                 else:
@@ -1318,17 +1327,22 @@ def bundle_airtable_load():
                 cur.execute("SELECT id FROM bundles WHERE airtable_id IS NULL AND UPPER(sku) = UPPER(%s) "
                             "ORDER BY id LIMIT 1", (v["sku"],))
                 row = cur.fetchone()
+            import audit                                    # 2026-12-02: Change history (audit.py)
+            before = audit_view(conn, row["id"]) if row else None
             if row:
                 cur.execute("""UPDATE bundles SET title = %s, sku = %s, items = %s, total_price = %s, discount_type = %s,
                                    discount_value = %s, discount_aed = %s, bundle_price = %s, description = %s,
                                    airtable_id = %s, updated_by = %s, updated_at = NOW() WHERE id = %s""",
                             vals + (b["airtable_id"], f"{AT_BY} ({g.get('user')})", row["id"]))
+                audit.write(cur, "bundles", row["id"], before, audit_view(conn, row["id"]))
                 updated += 1
             else:
                 cur.execute("""INSERT INTO bundles (title, sku, items, total_price, discount_type, discount_value,
                                    discount_aed, bundle_price, description, airtable_id, created_by)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                             vals + (b["airtable_id"], f"{AT_BY} ({g.get('user')})"))
+                new_id = cur.fetchone()["id"]
+                audit.write(cur, "bundles", new_id, None, audit_view(conn, new_id))
                 added += 1
         conn.commit()
     except Exception as ex:
