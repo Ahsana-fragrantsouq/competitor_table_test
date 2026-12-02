@@ -211,66 +211,102 @@ def track_many(cur, table, key_col, keys):
 
 
 # ============================================================ SECTION 3: page
-HIST_HTML = """<!doctype html><html><head><title>Change history</title>
+HIST_HTML = """<!doctype html><html><head><title>Change history - Item Master</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{# 2026-12-02 (user: "compare both and change all the design of change history"): same look as Item Master -
+   title + "Logged in as", menu inside the page, big search bar with yellow buttons, one card per change #}
 <style>
  :root{--bg:#1c1b19;--card:#252420;--line:#3a3833;--text:#f2efe9;--muted:#a9a397;--gold:#d8b76e;--grey:#8b877f;
        --green:#8cc58c;--red:#e0806c}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
- .page{max-width:920px;margin:0 auto;padding:22px 18px 40px}   /* same width as the other pages */
- h1{font-size:26px;margin:4px 0 14px}
+ .page{max-width:920px;margin:0 auto;padding:22px 18px 40px}
+ h1{font-size:26px;margin:4px 0 18px}
+ .topbar{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+ .who{color:var(--muted);font-size:14px} .who b{color:var(--text)} .who a{color:var(--gold)}
  {{ nav_css|safe }}
- form.f{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 14px}
- form.f input,form.f select{background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;
-   padding:7px 10px;font-size:14px;min-width:0}
- form.f button{background:var(--gold);color:#1c1b19;border:0;border-radius:8px;padding:7px 14px;font-weight:600}
- .info{color:var(--muted);font-size:14px;margin:8px 2px} .info a{color:var(--gold)}
- .wrap{overflow-x:auto}
- table{width:100%;border-collapse:collapse;font-size:14px}
- th,td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}
- th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
- td.when{white-space:nowrap;color:var(--grey);font-family:Consolas,monospace;font-size:12px}
- .act{font-weight:600} .act.insert{color:var(--green)} .act.delete{color:var(--red)} .act.update{color:var(--gold)}
- .rec a{color:var(--gold);text-decoration:none} .rec small{display:block;color:var(--muted)}
- .chg{margin:1px 0} .chg b{color:var(--muted);font-weight:500} .old{color:var(--red);text-decoration:line-through}
- .new{color:var(--green)} .pager a{color:var(--gold);margin-right:12px}
- .none{color:var(--muted);padding:40px 0;text-align:center}
-</style></head><body>
+ .bar{display:flex;gap:8px;margin:14px 0 6px;flex-wrap:wrap}
+ .bar input,.bar select{min-width:0;background:var(--card);color:var(--text);border:1px solid var(--line);
+            border-radius:12px;padding:13px 14px;font-size:16px}
+ .bar input.q{flex:2 1 260px} .bar input.u{flex:1 1 140px} .bar select{flex:1 1 170px}
+ .bar button{background:#f2d675;color:#1c1b19;border:0;border-radius:12px;padding:0 18px;
+            font-size:16px;font-weight:600;cursor:pointer;min-height:48px}
+ .info{color:var(--muted);font-size:14px;margin:6px 2px 14px}
+ .info b{color:var(--text)} .info a{color:var(--gold)} .err{color:var(--red)}
+ .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin-bottom:12px}
+ .titlerow{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+ .title{font-size:18px;font-weight:600;line-height:1.35;flex:1 1 auto;min-width:0}
+ .title a{color:var(--text);text-decoration:none} .title a:hover{color:var(--gold)}
+ .tag{font-size:13px;font-weight:600;border-radius:999px;padding:4px 12px;white-space:nowrap;border:1px solid}
+ .tag.insert{color:var(--green);border-color:var(--green)} .tag.delete{color:var(--red);border-color:var(--red)}
+ .tag.update{color:var(--gold);border-color:var(--gold)}
+ .meta{color:var(--muted);font-size:14px;margin:4px 0 12px} .meta b{color:var(--text)}
+ .changes{border:1px solid var(--line);border-radius:12px;padding:4px 14px}
+ .chg{display:grid;grid-template-columns:minmax(120px,190px) 1fr;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);
+      font-size:15px} .chg:last-child{border-bottom:0}
+ .field{color:var(--muted);font-size:13px;padding-top:2px}
+ .vals{min-width:0;overflow-wrap:anywhere}
+ .old{color:var(--red);text-decoration:line-through} .new{color:var(--green);font-weight:500} .arrow{color:var(--grey);margin:0 6px}
+ .date{color:var(--grey);font-size:13px;margin-top:10px}
+ .empty{background:var(--card);border:1px dashed var(--line);border-radius:16px;padding:28px 20px;text-align:center;color:var(--muted)}
+ .pager{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:var(--muted)}
+ .pbtn{background:#f2d675;color:#1c1b19;text-decoration:none;border-radius:12px;padding:12px 18px;font-weight:600}
+ .pbtn.off{visibility:hidden}
+ @media (max-width:640px){ .chg{grid-template-columns:1fr;gap:2px} }
+</style></head><body><div class="page">
+<div class="topbar"><h1>Change history</h1>
+  {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
 {{ nav_html|safe }}
-<div class="page">
-<h1>Change history</h1>
-<form class="f" method="get" action="/history">
-  <input name="q" value="{{ q }}" placeholder="Product, SKU, bundle, setting ...">
-  <input name="user" value="{{ user }}" placeholder="User">
+
+<form class="bar" method="get" action="/history">
+  <input class="q" name="q" value="{{ q }}" placeholder="Filter by product, SKU, bundle, setting, value">
+  <input class="u" name="user" value="{{ user }}" placeholder="User">
   <select name="table"><option value="">All lists</option>
   {% for k, v in labels %}<option value="{{ k }}" {{ 'selected' if k == table }}>{{ v }}</option>{% endfor %}</select>
   {% if record %}<input type="hidden" name="record" value="{{ record }}">{% endif %}
-  <button>Search</button>
+  <button type="submit">Go</button>
 </form>
-<div class="info">{{ total }} change{{ '' if total == 1 else 's' }}{% if record %} for <b>{{ record_name or record }}</b>
- · <a href="/history">show all</a>{% endif %}. Times are UTC. Old value in red, new value in green.
- {% if not ready %}<br><b>The history table (ops.audit_log) is not in this database yet, so nothing is recorded.</b>{% endif %}</div>
-{% if rows %}
-<div class="wrap"><table>
-<tr><th>When</th><th>Who</th><th>What</th><th>Which</th><th>Change</th></tr>
-{% for r in rows %}<tr>
- <td class="when">{{ r.changed_at.strftime('%d %b %Y %H:%M') }}</td>
- <td>{{ r.changed_by or '-' }}</td>
- <td><span class="act {{ r.action }}">{{ {'insert':'Added','update':'Changed','delete':'Removed'}[r.action] }}</span><br>
-     <small>{{ r.label }}</small></td>
- <td class="rec"><a href="/history?record={{ r.record_id|urlencode }}">{{ r.name or r.record_id }}</a>
-     {% if r.name %}<small>{{ r.record_id }}</small>{% endif %}</td>
- <td>{% for k, o, n in r.changes %}<div class="chg"><b>{{ k }}:</b>
-   {% if r.action != 'insert' %}<span class="old">{{ o }}</span>{% endif %}
-   {% if r.action == 'update' %} → {% endif %}
-   {% if r.action != 'delete' %}<span class="new">{{ n }}</span>{% endif %}</div>{% endfor %}</td>
-</tr>{% endfor %}
-</table></div>
-<div class="pager">{% if page > 1 %}<a href="{{ link(page - 1) }}">← Newer</a>{% endif %}
-{% if page < pages %}<a href="{{ link(page + 1) }}">Older →</a>{% endif %} Page {{ page }} of {{ pages }}</div>
-{% else %}<div class="none">No changes found.</div>{% endif %}
+
+<div class="info"><b>{{ total }}</b> change{{ '' if total == 1 else 's' }}{% if record %} for <b>{{ record_name or record }}</b>
+  · <a href="/history">show all</a>{% endif %}. Newest first, times are UTC. Old value in red, new value in green.
+  {% if not ready %}<br><span class="err">The history table (ops.audit_log) is not in this database yet, so nothing is recorded.</span>{% endif %}</div>
+
+{% for r in rows %}
+<div class="card">
+  <div class="titlerow">
+    <div class="title"><a href="/history?record={{ r.record_id|urlencode }}" title="All changes of this one">{{ r.name or r.record_id }}</a></div>
+    <span class="tag {{ r.action }}">{{ {'insert':'Added','update':'Changed','delete':'Removed'}[r.action] }}</span>
+  </div>
+  <div class="meta">{{ r.label }}{% if r.name %} · <b>{{ r.shown_id or r.record_id }}</b>{% endif %} · by <b>{{ r.changed_by or '-' }}</b></div>
+  <div class="changes">
+  {% for k, o, n in r.changes %}<div class="chg"><div class="field">{{ k }}</div><div class="vals">
+    {% if r.action != 'insert' %}<span class="old">{{ o }}</span>{% endif %}
+    {% if r.action == 'update' %}<span class="arrow">→</span>{% endif %}
+    {% if r.action != 'delete' %}<span class="new">{{ n }}</span>{% endif %}</div></div>{% endfor %}
+  </div>
+  <div class="date">{{ r.changed_at.strftime('%d %b %Y, %H:%M') }} UTC</div>
+</div>
+{% else %}
+<div class="empty">No changes found.</div>
+{% endfor %}
+
+{% if pages > 1 %}<div class="pager">
+  <a class="pbtn {{ '' if page > 1 else 'off' }}" href="{{ link(page - 1) }}">← Newer</a>
+  <span>Page {{ page }} of {{ pages }}</span>
+  <a class="pbtn {{ '' if page < pages else 'off' }}" href="{{ link(page + 1) }}">Older →</a>
+</div>{% endif %}
 </div></body></html>"""
+
+
+UPPER_WORDS = {"lop": "LOP", "mop": "MOP", "uae": "UAE", "sku": "SKU", "id": "ID", "vp": "VPerfumes", "ff": "French Fragrance",
+               "aj": "Al Injaz", "on": "Ounass", "bp": "Branded Perfume", "es": "Essenzi", "fi": "FI"}
+
+
+def _field(k):
+    """Field name for people: 'uae_price' -> 'UAE price', 'vp_link' -> 'VPerfumes link'."""
+    words = [UPPER_WORDS.get(w, w) for w in str(k).split("_")]
+    t = " ".join(words)
+    return t[:1].upper() + t[1:]
 
 
 def _show(v):
@@ -346,8 +382,14 @@ def history_page():
         conn.close()
     for r in rows:
         old, new = r["old_values"] or {}, r["new_values"] or {}
-        r["changes"] = [(k, _show(old.get(k)), _show(new.get(k))) for k in sorted(set(old) | set(new))]
+        r["changes"] = [(_field(k), _show(old.get(k)), _show(new.get(k))) for k in sorted(set(old) | set(new))]
         r["label"] = TABLE_LABELS.get(r["table_name"], r["table_name"])
+        if not r.get("name") and r["table_name"] == "bundles":          # bundle: its title, number under it
+            title = new.get("title") or old.get("title")
+            if title:
+                r["name"] = title
+        if r["table_name"] == "bundles" and r.get("name"):
+            r["shown_id"] = f"#{r['record_id']}"
     pages = max(1, -(-total // PER_PAGE))
     base = {k: v for k, v in (("record", record), ("user", user), ("table", table), ("q", q)) if v}
 
