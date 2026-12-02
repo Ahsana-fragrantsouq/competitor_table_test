@@ -122,9 +122,9 @@ def write(cur, table, record_id, old, new, by=None, action=None):
             return False                                   # saved, but nothing really changed
         old, new = {k: old.get(k) for k in keys}, {k: new.get(k) for k in keys}
     elif old is not None:
-        old = {k: v for k, v in old.items() if k not in SKIP_FIELDS and v not in (None, "", False)}
+        old = {k: v for k, v in old.items() if k not in SKIP_FIELDS and v is not None and v != ""}
     else:
-        new = {k: v for k, v in new.items() if k not in SKIP_FIELDS and v not in (None, "", False)}
+        new = {k: v for k, v in new.items() if k not in SKIP_FIELDS and v is not None and v != ""}
     c = cur.connection.cursor()
     try:
         if not _has_table(c):
