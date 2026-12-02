@@ -201,6 +201,19 @@ def today_ae():
     return datetime.now(LISTING_TZ).date()
 
 
+def bundle_key(items, price):
+    """What makes two bundles 'the same' (user 2026-12-02: same products, price, SKU): products + quantities + price.
+    (The SKU is made from the products, so same products = same SKU.)"""
+    if isinstance(items, str):
+        items = json.loads(items or "[]")
+    return (tuple(sorted((str(it.get("fi") or ""), int(it.get("qty") or 1)) for it in items or [])),
+            money(price or 0))
+
+
+def same_bundle(items_a, price_a, items_b, price_b):
+    return bundle_key(items_a, price_a) == bundle_key(items_b, price_b)
+
+
 def bundle_stock(items, stock_of, active_until, today=None):
     """How many bundles can be sold: 0 after active_until (that day itself still counts), else the
     smallest (product stock // qty) over its products, from OUR database (our_stock_qty). None = a stock not known."""
@@ -406,6 +419,17 @@ def _save_bundle(bid):
             log(f"[BUNDLE] {what} saved #{bid} in sales.bundles '{title}' SKU {sku}: total {total} - {disc} = "
                 f"{total - disc}, active until {until or 'no end date'}")
             return jsonify({"ok": True, "id": bid, "sku": sku, "title": title, "bundle_price": float(total - disc)})
+        # QA FIX duplicate bundles (2026-12-02, user: "if there are 2 bundle with same product, price, sku neglect
+        # one"): a bundle with the SAME SKU, the SAME products (and quantities) and the SAME bundle price as another
+        # bundle is not saved again. (The new tables above already refuse any second bundle with the same SKU.)
+        cur.execute("SELECT id, items, bundle_price FROM bundles WHERE upper(sku) = upper(%s) AND id <> %s",
+                    (sku, bid if bid is not None else -1))
+        twin = next((r["id"] for r in cur.fetchall() if same_bundle(r["items"], r["bundle_price"], items, total - disc)),
+                    None)
+        if twin:
+            log(f"[BUNDLE] {what} NOT saved - same products, SKU and price as bundle #{twin}")
+            return jsonify({"ok": False, "error": ("Not added" if bid is None else "Not saved")
+                            + f" - bundle #{twin} already has the same products, SKU {sku} and price"}), 409
         vals = (title, sku, json.dumps(items), total, dtype, dval, disc, total - disc, json.dumps(stock), until,
                 g.get("user"))
         if bid is None:
@@ -921,6 +945,20 @@ def bundle_list():
         else:
             cur.execute("SELECT * FROM bundles ORDER BY id DESC LIMIT 500")
             rows = cur.fetchall()
+        # QA FIX duplicate bundles (2026-12-02, user: "if there are 2 bundle with same product, price, sku neglect
+        # one"): when 2+ bundles have the same SKU, products (quantities) and bundle price, only the first one (lowest
+        # id) is shown; the copies are left out. Nothing is deleted from the table.
+        first, dupes, kept = {}, [], []
+        for b in sorted(rows, key=lambda r: r["id"]):
+            k = ((b.get("sku") or "").upper(),) + bundle_key(b["items"], b["bundle_price"])
+            if k in first:
+                dupes.append(f"#{b['id']} (same as #{first[k]})")
+            else:
+                first[k] = b["id"]
+                kept.append(b["id"])
+        if dupes:
+            log(f"[BUNDLE] list: {len(dupes)} duplicate bundle(s) left out: {', '.join(dupes)}")
+            rows = [b for b in rows if b["id"] in set(kept)]
         fis = sorted({it.get("fi") for b in rows for it in (b["items"] or []) if it.get("fi")})
         stock_of = {}
         if fis:                                              # our stock of every product in the bundles
