@@ -804,75 +804,154 @@ FORM_HTML = PAGE_HEAD.replace("@@TITLE@@", "Create bundle") + r"""
 """
 
 LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
+{# 2026-12-07 (user: "i want to change bundles design same as item master"): same card as Item Master (item_master.py
+   IM_HTML) - title with the right column (Shopify link, stock, buttons, history links), meta line, gold facts box,
+   the 5 market prices with the crossed-out price under each, then the products and the description #}
 <style>
- .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
- .bar input{flex:1;min-width:220px}
- .bcard .top{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
- .bcard h2{font-size:18px}
- .tag{display:inline-block;font-size:12px;border-radius:10px;padding:2px 9px;margin:6px 6px 0 0;border:1px solid var(--line);color:var(--muted)}
- .tag.on{border-color:#6cc28a;color:#6cc28a} .tag.off{border-color:#e0806c;color:#e0806c}
- .ed{border:1px solid var(--gold);color:var(--gold);border-radius:10px;padding:7px 14px;font-size:14px;text-decoration:none;margin-right:6px}
- .ed:hover{background:rgba(242,214,117,.1)}
- .items{margin:6px 0 0;padding:0;list-style:none;font-size:14px}
- .items li{padding:4px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:10px}
- .price{font-size:22px;font-weight:700;color:var(--yellow);text-align:right}
- .price small{display:block;font-size:13px;font-weight:400;color:var(--muted)}
- .sku{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:var(--muted);word-break:break-all}
- .foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
- .rm{background:none;border:1px solid #e0806c;color:#e0806c;border-radius:10px;padding:7px 14px;cursor:pointer;font-size:14px}
- .rm:hover{background:rgba(224,128,108,.12)} .rm:disabled{opacity:.5;cursor:default}
- .rmmsg{font-size:13px;margin-top:6px} .rmmsg.ok{color:#8cc58c} .rmmsg.err{color:#e0806c}
- .desc{margin-top:8px;font-size:14px} .desc summary{cursor:pointer;color:var(--gold)}
- .desc-body{border:1px solid var(--line);border-radius:10px;padding:4px 14px;margin-top:6px;color:var(--muted)}
- .desc-body h5{font-size:14px;margin:10px 0 4px;color:var(--text)} .desc-body p{margin:6px 0}
+ .bar{display:flex;gap:8px;margin:14px 0 6px;flex-wrap:wrap}
+ .bar input{flex:1;min-width:0;background:var(--card);color:var(--text);border:1px solid var(--line);
+            border-radius:12px;padding:13px 14px;font-size:16px}
+ .bar button{background:#f2d675;color:#1c1b19;border:0;border-radius:12px;padding:0 18px;
+            font-size:16px;font-weight:600;cursor:pointer;min-height:48px}
+ .info{color:var(--muted);font-size:14px;margin:6px 2px 14px;display:flex;justify-content:space-between;
+       align-items:center;gap:12px;flex-wrap:wrap}
+ .info b{color:var(--text)}
+ .tools{display:flex;gap:8px;flex-wrap:wrap}
+ .tool{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:8px 14px;font-weight:600;font-size:14px;
+       cursor:pointer;text-decoration:none;font-family:inherit}
+ .tool.line{background:transparent;color:#f2d675;border:1px solid #f2d675;padding:7px 14px}
+ .tool:disabled{opacity:.6;cursor:wait}
+ /* ---- bundle card (Item Master card) ---- */
+ .card{border-radius:16px;padding:16px 18px;margin:0 0 12px}
+ .title{font-size:18px;font-weight:600;margin-bottom:6px;line-height:1.35}
+ .titlerow{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+ .titlerow .title{flex:1 1 auto;min-width:0}
+ .ourlink{text-align:right;font-size:15px;font-weight:500;flex:0 0 auto;max-width:60%}
+ .ourlink a{color:var(--gold);text-underline-offset:3px}
+ .ourlink .nolink{color:var(--muted);font-size:14px}
+ .ourlink .stockqty{color:var(--muted);font-size:13px;margin-top:3px}
+ .ourlink .stockqty.out{color:#e0806c}
+ .ourlink .hist{font-size:13px;margin-top:6px;font-weight:400}
+ @media (max-width:640px){ .titlerow{flex-direction:column} .ourlink{max-width:100%;text-align:left} }
+ .meta{color:var(--muted);font-size:14px;margin-top:4px}
+ .meta b{color:var(--text);font-weight:600}
+ /* gold box: bundle price | was | discount | products | listing (like Item Master's facts box) */
+ .facts{display:flex;flex-wrap:wrap;gap:10px 28px;margin:12px 0 2px;padding:10px 14px;border:1px solid #f2d675;border-radius:12px}
+ .plabel{color:var(--muted);font-size:13px}
+ .pval{font-size:17px;font-weight:600;margin-top:2px}
+ .pval.gold{color:#f2d675} .pval.on{color:#8cc58c} .pval.off{color:#e0806c}
+ /* prices row: UAE | Asia | Kuwait | America | Qatar, the crossed-out price (perfumes' total) under each */
+ .prices{display:flex;flex-wrap:wrap;gap:10px 28px;margin:10px 0 2px;padding:8px 14px;border:1px solid var(--line);border-radius:12px}
+ .prices .cmp{margin-top:6px;font-size:12px} .prices .cmpval{font-size:14px;font-weight:500;color:var(--muted)}
+ .none{color:#8b877f}
+ /* one section per line: products, description (like the notes on Item Master) */
+ .shop{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
+ .items{margin:4px 0 0;padding:0;list-style:none;font-size:15px}
+ .items li{padding:5px 0;display:flex;justify-content:space-between;gap:10px}
+ .items li+li{border-top:1px solid var(--line)}
+ .sku{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:var(--muted)}
+ .gone{color:#e5484d;font-weight:600}
+ .warnline{color:#e5484d;font-size:14px;margin:6px 0 0}
+ .desc summary{cursor:pointer;color:var(--muted);font-size:13px}
+ .desc-body{font-size:15px;line-height:1.45}
+ .desc-body h5{font-size:15px;margin:10px 0 4px} .desc-body p{margin:6px 0}
+ /* buttons: Edit / Remove outlined, Create description / Create in website yellow (like Item Master) */
+ .btnrow{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}
+ .b-btn{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:8px 14px;font-weight:600;font-size:14px;
+        cursor:pointer;font-family:inherit}
+ .b-btn:disabled{opacity:.6;cursor:wait}
+ .edit-btn{background:transparent;color:#f2d675;border:1px solid #f2d675;border-radius:10px;padding:7px 14px;
+           font-weight:600;font-size:14px;cursor:pointer;text-decoration:none}
+ .rm{background:transparent;color:#e8836f;border:1px solid #e8836f;border-radius:10px;padding:7px 14px;font-weight:600;
+     font-size:14px;cursor:pointer;font-family:inherit}
+ .rm:disabled{opacity:.6;cursor:wait}
+ @media (max-width:640px){ .btnrow{justify-content:flex-start} }
+ .rmmsg{font-size:13px;margin-top:6px;white-space:pre-line} .rmmsg.ok{color:#8cc58c} .rmmsg.err{color:#e0806c}
+ .rmmsg:empty{display:none}
+ .date{color:#8b877f;font-size:13px;margin-top:10px}
+ .empty{background:var(--card);border:1px dashed var(--line);border-radius:16px;padding:28px 20px;text-align:center;color:var(--muted)}
 </style></head><body><div class="page">
 <div class="topbar"><h1>Bundles</h1>
   {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
 {{ nav_html|safe }}
-<form class="bar" method="get" style="margin-top:12px">
-  <input type="text" name="q" value="{{ q }}" placeholder="Search bundles by title or SKU">
-  <button class="btn" type="submit">Go</button>
-  {% if admin %}<a class="ghost" href="/bundle/new" style="text-decoration:none">+ Create bundle</a>
-  {# Airtable import (SECTION 8): Preview = nothing saved; Load = add / update every Airtable bundle #}
-  <a class="ghost" href="/bundle/airtable/preview" target="_blank" style="text-decoration:none">Preview Airtable</a>
-  <button type="button" class="ghost" id="atLoad" onclick="loadAirtable(this)">Load bundles from Airtable</button>{% endif %}
+
+<form class="bar" method="get" action="/bundle">
+  <input name="q" value="{{ q }}" placeholder="Filter by bundle title or SKU">
+  <button type="submit">Go</button>
 </form>
-<div class="rmmsg" id="atmsg" style="font-size:14px;margin:8px 0;white-space:pre-line"></div>
-<p class="muted" style="font-size:14px" id="bcount">{{ rows|length }} bundle{{ '' if rows|length == 1 else 's' }}{% if q %} matching "{{ q }}"{% endif %}.</p>
+
+<div class="info">
+  <span id="bcount"><b>{{ rows|length }}</b> bundle{{ '' if rows|length == 1 else 's' }}{% if q %} matching "{{ q }}"{% endif %}.</span>
+  {% if admin %}<span class="tools"><a class="tool" href="/bundle/new">+ Create bundle</a>
+    {# Airtable import (SECTION 8): Preview = nothing saved; Load = add / update every Airtable bundle #}
+    <a class="tool line" href="/bundle/airtable/preview" target="_blank">Preview Airtable</a>
+    <button type="button" class="tool line" id="atLoad" onclick="loadAirtable(this)">Load bundles from Airtable</button></span>{% endif %}
+</div>
+<div class="rmmsg" id="atmsg" style="font-size:14px;margin:0 0 10px"></div>
+
 {% for b in rows %}
 <div class="card bcard" id="bundle-{{ b.id }}">
-  <div class="top">
-    <div style="flex:1;min-width:0">
-      <h2>{{ b.title }}</h2>
-      <div class="sku">SKU {{ b.sku }}</div>
-      {# listing period + bundle stock (0 after Active until) #}
-      <span class="tag {{ 'off' if b.ended else 'on' }}">{% if b.ended %}Ended {{ b.active_until.strftime('%d %b %Y') }}{% elif b.active_until %}Active until {{ b.active_until.strftime('%d %b %Y') }}{% else %}Active · no end date{% endif %}</span>
-      <span class="tag {{ 'off' if b.stock == 0 else '' }}">Stock {{ b.stock if b.stock is not none else '-' }}</span>
+  <div class="titlerow">
+    <div class="title">{{ b.title }}</div>
+    <div class="ourlink">
+      {# SECTION 9: the bundle's product in Shopify (admin page) #}
+      {% if b.shopify_id %}<a href="https://{{ shop }}/admin/products/{{ b.shopify_id }}" target="_blank">View in Shopify &#8599;</a>
+      {% else %}<span class="nolink">Not on fragrantsouq.com</span>{% endif %}
+      {# bundle stock = smallest (perfume stock / qty); 0 after Active until or when a perfume was deleted #}
+      <div class="stockqty{{ ' out' if b.stock == 0 else '' }}">Stock {{ b.stock if b.stock is not none else '-' }}</div>
+      {% if admin %}
+      <div class="btnrow">
+        {# Edit -> /bundle/edit/<id> = the form filled in; Remove: confirm box -> POST /bundle/delete -> card disappears #}
+        <a class="edit-btn" href="/bundle/edit/{{ b.id }}">Edit</a>
+        <button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Remove</button>
+        {# SECTION 10: Create description (asks before replacing one) #}
+        <button type="button" class="b-btn" data-id="{{ b.id }}" data-has="{{ 1 if b.description else 0 }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="bundleDesc(this)">Create description</button>
+        {# SECTION 9: Create in website (not in Shopify yet) / Update in website (already there) #}
+        <button type="button" class="b-btn" data-id="{{ b.id }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button>
+      </div>
+      <div class="hist"><a href="/history?table=bundles&record={{ b.id }}" target="_blank">Change history</a>{% if b.shopify_id %} · <a href="/item-master/history?fi=bundle-{{ b.id }}" target="_blank">Run history</a>{% endif %}</div>
+      {% endif %}
     </div>
-    <div class="price">AED {{ '%.2f' % b.bundle_price }}
-      <small>was AED {{ '%.2f' % b.total_price }} · discount {% if b.discount_type == 'percent' %}{{ '%g' % b.discount_value }}% = {% endif %}AED {{ '%.2f' % b.discount_aed }}</small></div>
   </div>
-  <ul class="items">
-    {% for it in b['items'] %}<li><span>{{ it.qty }} x {{ it.name }} <span class="sku">({{ it.sku }})</span>{% if it.deleted %} <b style="color:#e5484d">{{ it.deleted }}</b>{% endif %}</span>
-      <span class="muted">AED {{ '%.2f' % (it.price * it.qty) }}</span></li>{% endfor %}
-  </ul>
-  {% if b.deleted_items %}<p style="color:#e5484d;font-size:14px;margin:6px 0">Warning: {{ b.deleted_items|length }} product{{ '' if b.deleted_items|length == 1 else 's' }} in this bundle {{ 'was' if b.deleted_items|length == 1 else 'were' }} deleted, so the bundle stock is 0. The bundle price is unchanged.</p>{% endif %}
-  <div class="foot">
-    <p class="muted" style="font-size:13px;margin:0">Added by {{ b.created_by or '-' }} on {{ b.created_at.strftime('%d %b %Y, %H:%M') }}{% if b.updated_at %} · changed by {{ b.updated_by or '-' }} on {{ b.updated_at.strftime('%d %b %Y, %H:%M') }}{% endif %}</p>
-    {# Edit (admins) -> /bundle/edit/<id> = the form filled in; Remove: confirm box -> POST /bundle/delete -> card disappears #}
-    {# SECTION 9: Create in website (not in Shopify yet) / Update in website (already there) #}
-    {# SECTION 10: Create description (asks before replacing one) #}
-    {% if admin %}<span><button type="button" class="ed" style="background:none;cursor:pointer" data-id="{{ b.id }}" data-has="{{ 1 if b.description else 0 }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="bundleDesc(this)">Create description</button><button type="button" class="ed" style="background:none;cursor:pointer" data-id="{{ b.id }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button><a class="ed" href="/bundle/edit/{{ b.id }}">Edit</a><button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Remove</button></span>{% endif %}
+  <div class="meta">SKU <b>{{ b.sku }}</b> · Discount <b>{% if b.discount_type == 'percent' %}{{ '%g' % b.discount_value }}%{% else %}AED {{ '{:,.2f}'.format(b.discount_value) }}{% endif %}</b></div>
+
+  <div class="facts">
+    <div><div class="plabel">Bundle price</div><div class="pval gold">AED {{ '{:,.2f}'.format(b.bundle_price) }}</div></div>
+    <div><div class="plabel">Was</div><div class="pval">AED {{ '{:,.2f}'.format(b.total_price) }}</div></div>
+    <div><div class="plabel">Discount</div><div class="pval">AED {{ '{:,.2f}'.format(b.discount_aed) }}</div></div>
+    <div><div class="plabel">Products</div><div class="pval">{{ b['items']|sum(attribute='qty') }}</div></div>
+    <div><div class="plabel">Listing</div><div class="pval {{ 'off' if b.ended else 'on' }}">{% if b.ended %}Ended {{ b.active_until.strftime('%d %b %Y') }}{% elif b.active_until %}Until {{ b.active_until.strftime('%d %b %Y') }}{% else %}Active · no end date{% endif %}</div></div>
   </div>
-  {% if b.shopify_id %}<p class="muted" style="font-size:13px;margin:6px 0 0">In Shopify: <a style="color:var(--gold)" target="_blank" href="https://{{ shop }}/admin/products/{{ b.shopify_id }}">product {{ b.shopify_id }}</a>{% if admin %} · <a style="color:var(--gold)" target="_blank" href="/item-master/history?fi=bundle-{{ b.id }}">Run history</a>{% endif %}</p>{% endif %}
-  <details class="desc" id="desc-{{ b.id }}"{% if not b.description %} hidden{% endif %}><summary>Description</summary>
+
+  {# the bundle's price in every market (SECTION 9 market_prices): the perfumes' market prices x qty minus the same
+     discount %, the crossed-out price = the perfumes' total. '-' = a perfume has no price in that market #}
+  <div class="prices">
+    {% for c in markets %}
+    {% set mp = b.markets.get(c) %}
+    <div><div class="plabel">{{ labels[c] }}</div><div class="pval">{% if mp %}{{ '{:,.2f}'.format(mp[0]) }}{% else %}<span class="none">-</span>{% endif %}</div>
+      <div class="plabel cmp">{{ labels[c].replace(' price', '') }} comparison</div><div class="pval cmpval">{% if mp %}{{ '{:,.2f}'.format(mp[1]) }}{% else %}<span class="none">-</span>{% endif %}</div></div>
+    {% endfor %}
+  </div>
+
+  <div class="shop">
+    <div class="plabel">Products</div>
+    <ul class="items">
+      {% for it in b['items'] %}<li><span>{{ it.qty }} x {{ it.name }} <span class="sku">({{ it.sku }})</span>{% if it.deleted %} <span class="gone">{{ it.deleted }}</span>{% endif %}</span>
+        <span class="muted">AED {{ '{:,.2f}'.format(it.price * it.qty) }}</span></li>{% endfor %}
+    </ul>
+    {% if b.deleted_items %}<p class="warnline">Warning: {{ b.deleted_items|length }} product{{ '' if b.deleted_items|length == 1 else 's' }} in this bundle {{ 'was' if b.deleted_items|length == 1 else 'were' }} deleted, so the bundle stock is 0. The bundle price is unchanged.</p>{% endif %}
+  </div>
+
+  {# SECTION 10: the description (opens on click) #}
+  <details class="shop desc" id="desc-{{ b.id }}"{% if not b.description %} hidden{% endif %}><summary>Description</summary>
     <div class="desc-body" id="descbody-{{ b.id }}">{{ (b.description or '')|safe }}</div></details>
-  <div class="rmmsg" id="dsmsg-{{ b.id }}" style="white-space:pre-line"></div>
-  <div class="rmmsg" id="shmsg-{{ b.id }}" style="white-space:pre-line"></div>
+  <div class="rmmsg" id="dsmsg-{{ b.id }}"></div>
+  <div class="rmmsg" id="shmsg-{{ b.id }}"></div>
   <div class="rmmsg err" id="rmmsg-{{ b.id }}"></div>
+  <div class="date">Added by {{ b.created_by or '-' }} on {{ b.created_at.strftime('%d %b %Y, %H:%M') }}{% if b.updated_at %} · changed by {{ b.updated_by or '-' }} on {{ b.updated_at.strftime('%d %b %Y, %H:%M') }}{% endif %}</div>
 </div>
 {% else %}
-<div class="card"><p class="sub" style="margin:0">No bundles yet.{% if admin %} <a href="/bundle/new" style="color:var(--gold)">Create the first one</a>.{% endif %}</p></div>
+<div class="empty">No bundles{% if q %} matching "{{ q }}"{% endif %}.{% if admin and not q %} <a href="/bundle/new" style="color:var(--gold)">Create the first one</a>.{% endif %}</div>
 {% endfor %}
 <script>
   // ---- Load bundles from Airtable (admins, bundle.py SECTION 8): add new / update same ones, then reload ----
@@ -964,7 +1043,7 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
                                  "\nHide it in Shopify by hand (product " + d.shopify_id + ").");
       document.getElementById("bundle-" + id).remove();
       var c = document.getElementById("bcount"), n = document.querySelectorAll(".bcard").length;
-      if (c) c.textContent = n + " bundle" + (n === 1 ? "" : "s") + ".";
+      if (c) c.innerHTML = "<b>" + n + "</b> bundle" + (n === 1 ? "" : "s") + ".";
       console.log("[BUNDLE] removed #" + id);
     } catch (e) {
       btn.disabled = false; btn.textContent = "Remove"; msg.textContent = "Not removed: " + e.message;
@@ -1100,6 +1179,14 @@ def bundle_list():
                     gone[r["fi"]] = "DELETED in Item Master"
                 elif r["off_site"]:
                     gone[r["fi"]] = "DELETED from the website"
+        # 2026-12-07 (Item Master design): every bundle's price in the 5 markets, same rule as 'Create in website'
+        have = market_rows(cur, fis)
+        for b in rows:
+            try:
+                b["markets"] = {c: (float(p), float(t)) for c, (p, t) in market_prices_from(b, have)[0].items()}
+            except Exception as ex:                          # the page still opens
+                log(f"[BUNDLE] list: market prices of #{b['id']} not worked out: {ex}")
+                b["markets"] = {}
     finally:
         conn.close()
     today = today_ae()
@@ -1116,8 +1203,9 @@ def bundle_list():
     log(f"[BUNDLE] list: {len(rows)} bundles{f' for {q!r}' if q else ''} "
         f"(from {'sales.bundles - new tables' if new else 'old table bundles'})")
     import shopify_create as sc                              # SECTION 9: store name for the Shopify links
+    import item_edit
     return render_template_string(LIST_HTML, nav_html=nav_html, nav_css=nav_css, rows=rows, q=q, admin=is_admin(),
-                                  shop=sc.SHOP)
+                                  shop=sc.SHOP, markets=item_edit.PRICE_COLS, labels=item_edit.EDIT_LABELS)
 
 
 @bundle_bp.post("/bundle/delete")
@@ -1522,12 +1610,25 @@ def _positive(v):
 def market_prices(cur, b):
     """-> ({price column: (bundle price, perfumes' total)}, [markets left out + why]).
     UAE = the bundle price shown on our page; other markets = their perfume prices x qty minus the same discount %."""
+    return market_prices_from(b, market_rows(cur, [it["fi"] for it in b["items"] or []]))
+
+
+def market_rows(cur, fis):
+    """{fi: row with asia_price, kuwait_price, america_price, qatar_price} from Item Master."""
+    import item_edit
+    others = [c for c in item_edit.PRICE_COLS if c != "uae_price"]
+    if not fis:
+        return {}
+    cur.execute(f"SELECT fi_record_id AS fi, {', '.join(others)} FROM item_master WHERE fi_record_id = ANY(%s)",
+                (list(fis),))
+    return {r["fi"]: r for r in cur.fetchall()}
+
+
+def market_prices_from(b, have):
+    """market_prices() without the database: have = market_rows() (the Bundles list reads them once for all)."""
     import item_edit
     items = b["items"] or []
     others = [c for c in item_edit.PRICE_COLS if c != "uae_price"]
-    cur.execute(f"SELECT fi_record_id AS fi, {', '.join(others)} FROM item_master WHERE fi_record_id = ANY(%s)",
-                ([it["fi"] for it in items],))
-    have = {r["fi"]: r for r in cur.fetchall()}
     total_uae, disc_uae = money(b["total_price"] or 0), money(b["discount_aed"] or 0)
     if b["discount_type"] == "percent":
         rate = money(b["discount_value"] or 0) / 100
