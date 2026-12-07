@@ -337,6 +337,41 @@ def shopify_stock(sku, shopify_id):
     return int((r.json().get("variant") or {}).get("inventory_quantity") or 0), None
 
 
+def shopify_check(perfumes):
+    """2026-12-07: {fi: (sku, shopify_id)} of perfumes with no website link yet -> {fi: (status, stock)} of the
+    ones Shopify still has (status = active / draft / archived; stock = the SKU's variant stock, None if not
+    known). A perfume missing from the answer is gone from Shopify. None = Shopify could not be asked.
+    Read only: one GET of up to 250 products, never changes anything."""
+    import shopify_create as sc
+    if _shop_ok(sc):
+        return None
+    ids = {}
+    for fi, (sku, sid) in perfumes.items():
+        num = re.sub(r"\D", "", str(sid or "").rsplit("/", 1)[-1])   # "123" or "gid://shopify/Product/123"
+        if num:
+            ids.setdefault(num, []).append((fi, (sku or "").strip().upper()))
+    if not ids:
+        return {}
+    try:
+        r = sc.shopify_rest("GET", "products.json?limit=250&fields=id,status,variants&ids="
+                            + ",".join(list(ids)[:250]))
+        if not r.ok:
+            log(f"[BUNDLE] Shopify check: HTTP {r.status_code}")
+            return None
+        out = {}
+        for p in r.json().get("products") or []:
+            for fi, sku in ids.get(str(p.get("id")), []):
+                vs = p.get("variants") or []
+                v = next((v for v in vs if (v.get("sku") or "").strip().upper() == sku), vs[0] if vs else None)
+                qty = v.get("inventory_quantity") if v else None
+                out[fi] = ((p.get("status") or "").lower(), int(qty) if qty is not None else None)
+        log(f"[BUNDLE] Shopify check: {len(out)} of {len(perfumes)} perfumes without a website link are in Shopify")
+        return out
+    except Exception as ex:
+        log(f"[BUNDLE] Shopify check failed: {ex}")
+        return None
+
+
 # ============================================================ SECTION 5: create / edit
 @bundle_bp.post("/bundle/create")
 def bundle_create():
@@ -1009,7 +1044,7 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       {% for it in b['items'] %}<li><span>{{ it.qty }} x {{ it.name }} <span class="sku">({{ it.sku }})</span>{% if it.deleted %} <span class="gone">{{ it.deleted }}</span>{% endif %}</span>
         <span class="muted">AED {{ '{:,.2f}'.format(it.price * it.qty) }}</span></li>{% endfor %}
     </ul>
-    {% if b.deleted_items %}<p class="warnline">Warning: {{ b.deleted_items|length }} product{{ '' if b.deleted_items|length == 1 else 's' }} in this bundle {{ 'was' if b.deleted_items|length == 1 else 'were' }} deleted, so the bundle stock is 0. The bundle price is unchanged.</p>{% endif %}
+    {% if b.deleted_items %}<p class="warnline">Warning: {{ b.deleted_items|length }} product{{ '' if b.deleted_items|length == 1 else 's' }} in this bundle {{ 'is' if b.deleted_items|length == 1 else 'are' }} deleted or not on the website, so the bundle stock is 0. The bundle price is unchanged.</p>{% endif %}
   </div>
 
   {# SECTION 10: the description (opens on click) #}
@@ -1461,16 +1496,31 @@ def bundle_list():
         # Either way: flag on the item + bundle stock 0. The bundle price is not changed. Old and new tables.
         gone = {}
         if fis:
-            cur.execute("""SELECT f.fi, im.fi_record_id IS NOT NULL AS in_im,
+            cur.execute("""SELECT f.fi, im.fi_record_id IS NOT NULL AS in_im, im.sku, im.shopify_id,
                                   COALESCE(TRIM(im.shopify_id), '') <> '' AND ct.our_link IS NULL AS off_site
                              FROM unnest(%s::text[]) AS f(fi)
                              LEFT JOIN item_master im ON im.fi_record_id = f.fi
                              LEFT JOIN competitor_table ct ON ct.fi_record_id = f.fi""", (fis,))
+            suspects = {}
             for r in cur.fetchall():
                 if not r["in_im"]:
                     gone[r["fi"]] = "DELETED in Item Master"
                 elif r["off_site"]:
-                    gone[r["fi"]] = "DELETED from the website"
+                    suspects[r["fi"]] = (r["sku"], r["shopify_id"])
+            # 2026-12-07 (user: "yes do the fix in test site"): a perfume created in Shopify AFTER the last
+            # "load our links" refresh has no website link yet and was wrongly shown as DELETED. Now such a
+            # perfume is first checked in Shopify itself (read only): Active there = not deleted (stock from Shopify).
+            if suspects:
+                live = shopify_check(suspects)
+                for fi in suspects:
+                    if live is None:                         # Shopify could not be asked -> milder message
+                        gone[fi] = "not on the website at the last refresh"
+                    elif fi not in live:
+                        gone[fi] = "DELETED from the website"
+                    elif live[fi][0] != "active":
+                        gone[fi] = f"NOT on the website ({live[fi][0].capitalize()} in Shopify)"
+                    elif stock_of.get(fi) is None and live[fi][1] is not None:
+                        stock_of[fi] = live[fi][1]
         # 2026-12-07 (Item Master design): every bundle's price in the 5 markets, same rule as 'Create in website'
         have = market_rows(cur, fis)
         typed = typed_prices(cur, [b["id"] for b in rows]) if new else {}     # SECTION 11
