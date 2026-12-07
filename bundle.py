@@ -27,6 +27,8 @@ Where things are (change them here):
   SECTION 8  Airtable import -> 'Load bundles from Airtable' button (Bundle offers table): preview + load
   SECTION 9  Shopify         -> 'Create / Update in website' (POST /bundle/shopify): shopify_push(), market_prices(),
                                 _set_components() (native bundle), shopify_hide() (Remove -> Draft)
+  SECTION 10 description     -> 'Create description' (POST /bundle/description): make_description() from the
+                                perfumes' notes in Item Master, same format as the Airtable bundle descriptions
 """
 
 import json
@@ -240,7 +242,10 @@ def audit_view(conn, bid):
                 "discount": f"{float(b['discount_value'] or 0):g}{' %' if b['discount_type'] == 'percent' else ' AED'}",
                 "bundle_price": float(b["bundle_price"] or 0),
                 "active_until": b["active_until"].isoformat() if b.get("active_until") else None,
-                "shopify_id": str(b["shopify_id"]) if b.get("shopify_id") else None}     # SECTION 9
+                "shopify_id": str(b["shopify_id"]) if b.get("shopify_id") else None,    # SECTION 9
+                # SECTION 10: the description as plain text, shortened (the Change history shows it changed)
+                "description": (re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", b.get("description") or "")).strip()[:300]
+                                or None)}
     finally:
         cur.close()
 
@@ -817,6 +822,9 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
  .rm{background:none;border:1px solid #e0806c;color:#e0806c;border-radius:10px;padding:7px 14px;cursor:pointer;font-size:14px}
  .rm:hover{background:rgba(224,128,108,.12)} .rm:disabled{opacity:.5;cursor:default}
  .rmmsg{font-size:13px;margin-top:6px} .rmmsg.ok{color:#8cc58c} .rmmsg.err{color:#e0806c}
+ .desc{margin-top:8px;font-size:14px} .desc summary{cursor:pointer;color:var(--gold)}
+ .desc-body{border:1px solid var(--line);border-radius:10px;padding:4px 14px;margin-top:6px;color:var(--muted)}
+ .desc-body h5{font-size:14px;margin:10px 0 4px;color:var(--text)} .desc-body p{margin:6px 0}
 </style></head><body><div class="page">
 <div class="topbar"><h1>Bundles</h1>
   {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
@@ -853,9 +861,13 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
     <p class="muted" style="font-size:13px;margin:0">Added by {{ b.created_by or '-' }} on {{ b.created_at.strftime('%d %b %Y, %H:%M') }}{% if b.updated_at %} · changed by {{ b.updated_by or '-' }} on {{ b.updated_at.strftime('%d %b %Y, %H:%M') }}{% endif %}</p>
     {# Edit (admins) -> /bundle/edit/<id> = the form filled in; Remove: confirm box -> POST /bundle/delete -> card disappears #}
     {# SECTION 9: Create in website (not in Shopify yet) / Update in website (already there) #}
-    {% if admin %}<span><button type="button" class="ed" style="background:none;cursor:pointer" data-id="{{ b.id }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button><a class="ed" href="/bundle/edit/{{ b.id }}">Edit</a><button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Remove</button></span>{% endif %}
+    {# SECTION 10: Create description (asks before replacing one) #}
+    {% if admin %}<span><button type="button" class="ed" style="background:none;cursor:pointer" data-id="{{ b.id }}" data-has="{{ 1 if b.description else 0 }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="bundleDesc(this)">Create description</button><button type="button" class="ed" style="background:none;cursor:pointer" data-id="{{ b.id }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button><a class="ed" href="/bundle/edit/{{ b.id }}">Edit</a><button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Remove</button></span>{% endif %}
   </div>
   {% if b.shopify_id %}<p class="muted" style="font-size:13px;margin:6px 0 0">In Shopify: <a style="color:var(--gold)" target="_blank" href="https://{{ shop }}/admin/products/{{ b.shopify_id }}">product {{ b.shopify_id }}</a>{% if admin %} · <a style="color:var(--gold)" target="_blank" href="/item-master/history?fi=bundle-{{ b.id }}">Run history</a>{% endif %}</p>{% endif %}
+  <details class="desc" id="desc-{{ b.id }}"{% if not b.description %} hidden{% endif %}><summary>Description</summary>
+    <div class="desc-body" id="descbody-{{ b.id }}">{{ (b.description or '')|safe }}</div></details>
+  <div class="rmmsg" id="dsmsg-{{ b.id }}" style="white-space:pre-line"></div>
   <div class="rmmsg" id="shmsg-{{ b.id }}" style="white-space:pre-line"></div>
   <div class="rmmsg err" id="rmmsg-{{ b.id }}"></div>
 </div>
@@ -886,6 +898,31 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       btn.disabled = false; btn.textContent = "Load bundles from Airtable";
     }
   }
+  // ---- Create description (admins, bundle.py SECTION 10): from the perfumes' notes in Item Master ----
+  async function bundleDesc(btn) {
+    var id = btn.dataset.id, m = document.getElementById("dsmsg-" + id);
+    if (btn.dataset.has === "1" && !confirm("This bundle already has a description. Replace it with a new one " +
+                                            "made from the perfumes' notes in Item Master?")) return;
+    btn.disabled = true; btn.textContent = "Creating ..."; m.className = "rmmsg"; m.textContent = "";
+    try {
+      var r = await fetch("/bundle/description", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                  body: JSON.stringify({id: parseInt(id, 10)})});
+      var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
+      if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+      document.getElementById("descbody-" + id).innerHTML = d.description;
+      var box = document.getElementById("desc-" + id); box.hidden = false; box.open = true;
+      btn.dataset.has = "1"; m.className = "rmmsg ok";
+      m.textContent = "Description created and saved." + (d.note ? "
+" + d.note : "") +
+                      (btn.dataset.in === "1" ? "
+Press 'Update in website' to send it to Shopify." : "");
+      console.log("[BUNDLE] description #" + id + ": " + d.description.length + " characters");
+    } catch (e) {
+      m.className = "rmmsg err"; m.textContent = "Description not created: " + e.message;
+      console.log("[BUNDLE] description #" + id + " failed: " + e.message);
+    }
+    btn.disabled = false; btn.textContent = "Create description";
+  }
   // ---- Create / Update in website (admins, bundle.py SECTION 9): the bundle as a Shopify native bundle ----
   async function toShopify(btn) {
     var id = btn.dataset.id, upd = btn.dataset.in === "1", m = document.getElementById("shmsg-" + id), was = btn.textContent;
@@ -905,6 +942,7 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       m.className = "rmmsg ok";
       m.textContent = (upd ? "Updated" : "Created") + " in Shopify (product " + d.shopify_id + ")." + (d.note ? "\n" + d.note : "");
       btn.textContent = "Update in website"; btn.dataset.in = "1";
+      var db = document.querySelector('button[onclick="bundleDesc(this)"][data-id="' + id + '"]'); if (db) db.dataset.in = "1";
       var rm = document.querySelector('.rm[data-id="' + id + '"]'); if (rm) rm.dataset.in = "1";
       console.log("[BUNDLE] Shopify #" + id + ": " + JSON.stringify(d));
     } catch (e) {
@@ -1689,7 +1727,7 @@ def shopify_push(bid, user):
             with run.step("Save the Shopify ID in our database", input={"shopify_id": sid}) as st:
                 st["output"] = {"rows_updated": _save_sid(bid, sid)}    # right away: never a 2nd product
         else:
-            with run.step("Update the product in Shopify (title, SKU, UAE price)", input={"shopify_id": sid}) as st:
+            with run.step("Update the product in Shopify (title, description, SKU, UAE price)", input={"shopify_id": sid}) as st:
                 r = sc.shopify_rest("GET", f"products/{sid}.json?fields=id,status,variants")
                 if r.status_code == 404:
                     raise RuntimeError(f"product {sid} is no longer in Shopify (deleted there?)")
@@ -1698,6 +1736,8 @@ def shopify_push(bid, user):
                 vid = r.json()["product"]["variants"][0]["id"]
                 was_draft = r.json()["product"].get("status") == "draft"
                 upd = {"product": {"id": int(sid), "title": b["title"], "variants": [dict(variant, id=vid)]}}
+                if (b.get("description") or "").strip():     # SECTION 10: the bundle's description too
+                    upd["product"]["body_html"] = b["description"]
                 if ended:
                     upd["product"]["status"] = "draft"
                 r = sc.shopify_rest("PUT", f"products/{sid}.json", upd)
@@ -1757,3 +1797,75 @@ def bundle_shopify():
     log(f"[BUNDLE-SHOPIFY] {g.get('user')} -> bundle #{bid} to Shopify")
     res = shopify_push(bid, g.get("user"))
     return jsonify(res), (200 if res["ok"] else 502)
+
+
+# ============================================================ SECTION 10: description (2026-12-07)
+# User: "add create description for bundle". 'Create description' button on each bundle card (admins). The
+# description is made from the perfumes' notes in Item Master (top / middle / base), in the SAME format as the
+# bundle descriptions loaded from Airtable:
+#   <p>This bundle contains</p>
+#   <h5><strong>1. perfume name</strong></h5><p><strong>Notes</strong><br>Top Notes - ...<br>Middle Notes - ...<br>Base Notes - ...</p>
+#   <h5><strong>2. ...
+# (quantity 2+ -> "1. 2 x perfume name"). No outside service is called, so it is instant. Saved in the bundle's
+# description (sales.bundles / old table); a bundle already in Shopify gets it with 'Update in website'.
+# A perfume without notes is listed by name only (the answer says which). No notes at all -> nothing saved.
+NOTE_COLS = [("Top Notes", "top_notes"), ("Middle Notes", "middle_notes"), ("Base Notes", "base_notes")]
+
+
+def make_description(cur, b):
+    """-> (description HTML, [perfumes without notes])."""
+    from html import escape
+    items = b["items"] or []
+    cur.execute(f"SELECT fi_record_id AS fi, product_name, {', '.join(c for _, c in NOTE_COLS)} "
+                f"FROM item_master WHERE fi_record_id = ANY(%s)", ([it["fi"] for it in items],))
+    have = {r["fi"]: r for r in cur.fetchall()}
+    parts, no_notes = ["<p>This bundle contains</p>"], []
+    for n, it in enumerate(items, 1):
+        r = have.get(it["fi"]) or {}
+        name = (r.get("product_name") or it.get("name") or it.get("sku") or "").strip()
+        qty = int(it.get("qty") or 1)
+        parts.append(f"<h5><strong>{n}. {f'{qty} x ' if qty > 1 else ''}{escape(name)}</strong></h5>")
+        lines = [f"{label} - {escape(str(r[col]).strip())}" for label, col in NOTE_COLS
+                 if str(r.get(col) or "").strip()]
+        if lines:
+            parts.append("<p><strong>Notes</strong><br>" + "<br>".join(lines) + "</p>")
+        else:
+            no_notes.append(name)
+    return "".join(parts), no_notes
+
+
+@bundle_bp.post("/bundle/description")
+def bundle_description():
+    """'Create description' on a bundle card (admins). Body {"id": 12} -> {"ok", "description", "note"}."""
+    if not is_admin():
+        return jsonify({"ok": False, "error": "admins only"}), 403
+    try:
+        bid = int((request.get_json(silent=True) or {}).get("id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "no bundle given"}), 400
+    import audit
+    conn = _hooks["connect"]()
+    try:
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        b = _load_bundle(cur, bid)
+        if not b:
+            return jsonify({"ok": False, "error": "bundle not found (removed?)"}), 404
+        desc, no_notes = make_description(cur, b)
+        if len(no_notes) == len(b["items"] or []):
+            return jsonify({"ok": False, "error": "none of its perfumes has notes in Item Master - add the notes "
+                                                  "(top / middle / base) first"}), 400
+        before = audit_view(conn, bid)
+        cur.execute(f"UPDATE {'sales.bundles' if use_new(cur) else 'bundles'} SET description = %s, updated_by = %s, "
+                    f"updated_at = now() WHERE id = %s", (desc, g.get("user"), bid))
+        audit.write(cur, "bundles", bid, before, audit_view(conn, bid))
+        conn.commit()
+    except Exception as ex:
+        conn.rollback()
+        log(f"[BUNDLE] description #{bid}: ERROR {ex}")
+        return jsonify({"ok": False, "error": str(ex)[:200]}), 500
+    finally:
+        conn.close()
+    note = ("No notes in Item Master for: " + ", ".join(no_notes) + " (listed by name only)") if no_notes else ""
+    log(f"[BUNDLE] {g.get('user')} created the description of #{bid} ({len(desc)} characters)"
+        + (f" | {note}" if note else ""))
+    return jsonify({"ok": True, "id": bid, "description": desc, "note": note})
