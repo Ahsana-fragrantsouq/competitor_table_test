@@ -897,6 +897,10 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       var r = await fetch("/bundle/shopify", {method: "POST", headers: {"Content-Type": "application/json"},
                                               body: JSON.stringify({id: parseInt(id, 10)})});
       var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
+      if (d.shopify_id) {                             // product made in Shopify (even if a later step failed)
+        was = "Update in website"; btn.dataset.in = "1";
+        var rm0 = document.querySelector('.rm[data-id="' + id + '"]'); if (rm0) rm0.dataset.in = "1";
+      }
       if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
       m.className = "rmmsg ok";
       m.textContent = (upd ? "Updated" : "Created") + " in Shopify (product " + d.shopify_id + ")." + (d.note ? "\n" + d.note : "");
@@ -1442,6 +1446,11 @@ REL_SET = """mutation($input: [ProductVariantRelationshipUpdateInput!]!) {
   productVariantRelationshipBulkUpdate(input: $input) {
     parentProductVariants { id requiresComponents productVariantComponents(first: 30) { nodes { quantity productVariant { id sku } } } }
     userErrors { code field message } } }"""
+# 2026-12-07 first test on the dev store: linking the perfumes does NOT switch on requiresComponents (it is a separate
+# variant setting, default off). It is switched on here: the bundle product can then only be sold as a bundle.
+REQUIRE_SET = """mutation($pid: ID!, $variants: [ProductVariantsBulkInput!]!) {
+  productVariantsBulkUpdate(productId: $pid, variants: $variants) {
+    productVariants { id requiresComponents } userErrors { field message } } }"""
 
 
 def _load_bundle(cur, bid):
@@ -1499,9 +1508,10 @@ def market_prices(cur, b):
     return out, left_out
 
 
-def _set_components(sc, vid, comps):
-    """Link the perfumes to the bundle's variant vid. comps = {perfume variant gid: qty}. Only the differences
-    are sent (added / quantity changed / removed). Raises RuntimeError when Shopify refuses."""
+def _set_components(sc, sid, vid, comps):
+    """Link the perfumes to the bundle's variant vid (product sid). comps = {perfume variant gid: qty}. Only the
+    differences are sent (added / quantity changed / removed), then requiresComponents is switched on.
+    Raises RuntimeError when Shopify refuses or the perfumes are not linked afterwards."""
     gid = f"gid://shopify/ProductVariant/{vid}"
     res = sc.shopify_graphql(REL_READ, {"id": gid})
     if res.get("errors"):
@@ -1519,19 +1529,28 @@ def _set_components(sc, vid, comps):
         inp["productVariantRelationshipsToUpdate"] = update
     if remove:
         inp["productVariantRelationshipsToRemove"] = remove
-    if len(inp) == 1:
-        return {"unchanged": now}
-    res = sc.shopify_graphql(REL_SET, {"input": [inp]})
-    data = (res.get("data") or {}).get("productVariantRelationshipBulkUpdate") or {}
-    errs = data.get("userErrors") or res.get("errors")
-    if errs:
-        raise RuntimeError(f"perfumes not linked to the bundle: {errs}")
-    parent = (data.get("parentProductVariants") or [{}])[0]
-    if not parent.get("requiresComponents"):
-        raise RuntimeError("Shopify did not mark the product as a bundle (requiresComponents is false)")
-    return {"added": create, "quantity_changed": update, "removed": remove,
-            "now": [(n["productVariant"].get("sku"), n["quantity"])
-                    for n in (parent.get("productVariantComponents") or {}).get("nodes") or []]}
+    out = {"added": create, "quantity_changed": update, "removed": remove}
+    if len(inp) > 1:
+        res = sc.shopify_graphql(REL_SET, {"input": [inp]})
+        data = (res.get("data") or {}).get("productVariantRelationshipBulkUpdate") or {}
+        errs = data.get("userErrors") or res.get("errors")
+        if errs:
+            raise RuntimeError(f"perfumes not linked to the bundle: {errs}")
+        parent = (data.get("parentProductVariants") or [{}])[0]
+        now = {n["productVariant"]["id"]: n["quantity"]
+               for n in (parent.get("productVariantComponents") or {}).get("nodes") or []}
+    if now != comps:                                         # check what Shopify now has linked
+        raise RuntimeError(f"perfumes not linked as asked - Shopify has {now}, we asked for {comps}")
+    out["linked"] = now
+    if not node.get("requiresComponents"):                   # sold ONLY as a bundle (see REQUIRE_SET)
+        res = sc.shopify_graphql(REQUIRE_SET, {"pid": f"gid://shopify/Product/{sid}",
+                                               "variants": [{"id": gid, "requiresComponents": True}]})
+        data = (res.get("data") or {}).get("productVariantsBulkUpdate") or {}
+        errs = data.get("userErrors") or res.get("errors")
+        if errs:
+            raise RuntimeError(f"perfumes linked, but 'sold only as a bundle' not switched on: {errs}")
+        out["requiresComponents"] = [v.get("requiresComponents") for v in data.get("productVariants") or []]
+    return out
 
 
 def _save_sid(bid, sid):
@@ -1623,7 +1642,15 @@ def shopify_push(bid, user):
                     missing.append(f"{p['name']} ({p['sku'] or 'no SKU'})")
                     continue
                 comps[f"gid://shopify/ProductVariant/{found[1]}"] = int(it.get("qty") or 1)
-            st["output"] = {"found": comps, "missing": missing}
+                if not p.get("image"):                       # 2026-12-07: no picture link in Item Master ->
+                    try:                                     # the perfume's first picture in Shopify
+                        r = sc.shopify_rest("GET", f"products/{found[0]}/images.json?fields=src")
+                        imgs = r.json().get("images") or [] if r.ok else []
+                        p["image"] = imgs[0]["src"] if imgs else None
+                    except Exception as ex:
+                        log(f"[BUNDLE-SHOPIFY] picture of {p['sku']} not read: {ex}")
+            st["output"] = {"found": comps, "missing": missing,
+                            "pictures": [prods[it["fi"]].get("image") for it in b["items"]]}
             if missing:
                 raise RuntimeError("not in Shopify - create these perfumes on the website first: " + "; ".join(missing))
 
@@ -1678,7 +1705,7 @@ def shopify_push(bid, user):
                     raise RuntimeError(f"product not updated ({r.status_code}): {r.text[:200]}")
 
         with run.step("Link the perfumes to the bundle (Shopify native bundle)", input={"perfumes": comps}) as st:
-            st["output"] = _set_components(sc, vid, comps)
+            st["output"] = _set_components(sc, sid, vid, comps)
 
         with run.step("Set the market prices + crossed-out prices",
                       input={c: [str(p), str(t)] for c, (p, t) in prices.items()}) as st:
