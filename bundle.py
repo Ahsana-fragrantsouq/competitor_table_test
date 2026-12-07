@@ -1695,18 +1695,18 @@ def shopify_push(bid, user):
         ended = bool(b.get("active_until") and today_ae() > b["active_until"])
         price, compare = prices["uae_price"]
         variant = {"sku": b["sku"], "price": str(price), "compare_at_price": str(compare) if compare > price else None}
+        brands = {(prods[it["fi"]].get("brand") or "").strip() for it in b["items"]}
+        images = []
+        for it in b["items"]:
+            u = prods[it["fi"]].get("image")
+            if u and u not in images:
+                images.append(u)
         if not sid:
             with run.step("Check the bundle SKU is not in Shopify yet", input={"sku": b["sku"]}) as st:
                 twin = item_edit._find_in_shopify(sc, b["sku"].upper(), None)
                 st["output"] = {"found": list(twin[:2]) if twin else None}
                 if twin:
                     raise RuntimeError(f"SKU {b['sku']} is already in Shopify (product {twin[0]}) - nothing created")
-            brands = {(prods[it["fi"]].get("brand") or "").strip() for it in b["items"]}
-            images = []
-            for it in b["items"]:
-                u = prods[it["fi"]].get("image")
-                if u and u not in images:
-                    images.append(u)
             desc = b.get("description") or ("<p>This bundle contains:</p><ul>" + "".join(
                 f"<li>{int(it.get('qty') or 1)} x {escape(prods[it['fi']]['name'] or '')}</li>" for it in b["items"])
                 + "</ul>")
@@ -1714,6 +1714,7 @@ def shopify_push(bid, user):
                                  "vendor": brands.pop() if len(brands) == 1 and "" not in brands else BUNDLE_VENDOR,
                                  "product_type": BUNDLE_PRODUCT_TYPE, "tags": BUNDLE_PRODUCT_TYPE,
                                  "status": "draft",          # shown only at the end, when everything is set
+                                 "published": True,          # Online Store sales channel (hidden while Draft)
                                  "category": sc.SHOPIFY_CATEGORY, "variants": [variant],
                                  "images": [{"src": u} for u in images[:MAX_IMAGES]]}}
             with run.step("Create the product in Shopify (Draft)", input=body_) as st:
@@ -1728,18 +1729,26 @@ def shopify_push(bid, user):
                 st["output"] = {"rows_updated": _save_sid(bid, sid)}    # right away: never a 2nd product
         else:
             with run.step("Update the product in Shopify (title, description, SKU, UAE price)", input={"shopify_id": sid}) as st:
-                r = sc.shopify_rest("GET", f"products/{sid}.json?fields=id,status,variants")
+                r = sc.shopify_rest("GET", f"products/{sid}.json?fields=id,status,variants,images,published_at")
                 if r.status_code == 404:
                     raise RuntimeError(f"product {sid} is no longer in Shopify (deleted there?)")
                 if not r.ok:
                     raise RuntimeError(f"could not read product {sid} ({r.status_code}): {r.text[:150]}")
                 vid = r.json()["product"]["variants"][0]["id"]
                 was_draft = r.json()["product"].get("status") == "draft"
+                # 2026-12-07 dev store test: the first bundle was Active but NOT on the Online Store (only Point of
+                # Sale) and had no pictures -> Update puts it on the Online Store and adds pictures when it has none
+                online = bool(r.json()["product"].get("published_at"))
+                no_pics = not r.json()["product"].get("images")
                 upd = {"product": {"id": int(sid), "title": b["title"], "variants": [dict(variant, id=vid)]}}
                 if (b.get("description") or "").strip():     # SECTION 10: the bundle's description too
                     upd["product"]["body_html"] = b["description"]
+                if no_pics and images:
+                    upd["product"]["images"] = [{"src": u} for u in images[:MAX_IMAGES]]
                 if ended:
                     upd["product"]["status"] = "draft"
+                elif not online and BUNDLE_STATUS == "active":
+                    upd["product"]["published"] = True       # Online Store sales channel
                 r = sc.shopify_rest("PUT", f"products/{sid}.json", upd)
                 st["output"] = {"status": r.status_code, "sent": upd}
                 if not r.ok:
@@ -1765,10 +1774,19 @@ def shopify_push(bid, user):
         # Update: a Draft bundle is shown too (e.g. an earlier Create stopped before this step), unless ended
         if (created or was_draft) and BUNDLE_STATUS == "active" and not ended:
             with run.step("Show it to customers (status Active)") as st:
-                r = sc.shopify_rest("PUT", f"products/{sid}.json", {"product": {"id": int(sid), "status": "active"}})
+                r = sc.shopify_rest("PUT", f"products/{sid}.json", {"product": {"id": int(sid), "status": "active",
+                                                                                "published": True}})
                 st["output"] = {"status": r.status_code}
                 if not r.ok:
                     raise RuntimeError(f"made, but still Draft ({r.status_code}): {r.text[:150]}")
+        if not ended and BUNDLE_STATUS == "active":
+            with run.step("Check: on the Online Store (customers can find it)") as st:
+                r = sc.shopify_rest("GET", f"products/{sid}.json?fields=id,status,published_at")
+                p_ = r.json().get("product") or {} if r.ok else {}
+                st["output"] = {"status": p_.get("status"), "published_at": p_.get("published_at")}
+                if not p_.get("published_at"):
+                    raise RuntimeError("it is in Shopify but NOT on the Online Store - in Shopify open the product, "
+                                       "Sales channels, and tick Online Store")
         if ended:
             notes.append("Active until has passed, so it is Draft (hidden) in Shopify")
         if left_out:
