@@ -243,6 +243,11 @@ def audit_view(conn, bid):
                 "bundle_price": float(b["bundle_price"] or 0),
                 "active_until": b["active_until"].isoformat() if b.get("active_until") else None,
                 "shopify_id": str(b["shopify_id"]) if b.get("shopify_id") else None,    # SECTION 9
+                # SECTION 11: typed prices ("Kuwait 25.00 / was 30.00"), None = all automatic
+                "typed_prices": "; ".join(
+                    f"{c.replace('_price', '').capitalize()} {p if p is not None else 'auto'} / was "
+                    f"{t if t is not None else 'auto'}" for c, (p, t) in sorted(typed_prices(cur, [bid]).get(bid, {}).items()))
+                or None,
                 # SECTION 10: the description as plain text, shortened (the Change history shows it changed)
                 "description": (re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", b.get("description") or "")).strip()[:300]
                                 or None)}
@@ -459,6 +464,8 @@ def _save_bundle(bid):
                 bid = new_write(cur, bid, {"title": title, "sku": sku, "discount_type": dtype, "discount_value": dval,
                                            "active_until": until, "stock_check": stock},
                                 [(it["fi"], it["qty"]) for it in items], g.get("user"))
+                if "prices" in body:                         # SECTION 11: Edit's price boxes (empty = automatic)
+                    save_typed_prices(cur, bid, body["prices"], g.get("user"))
             except BundleError as ex:
                 conn.rollback()
                 return jsonify({"ok": False, "error": ("Not added: " if what == "Add" else "Not saved: ") + str(ex)}), 400
@@ -903,6 +910,13 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
  .editmsg{font-size:13px;margin-right:auto;color:var(--muted)} .editmsg.err{color:#e0806c}
  .toshop{flex-basis:100%;display:flex;justify-content:flex-end;align-items:center;gap:7px;font-size:14px;cursor:pointer}
  .toshop input{width:17px;height:17px;accent-color:#f2d675;margin:0}
+ /* SECTION 11 prices block: 5 columns (UAE Asia Kuwait America Qatar), price box over its crossed-out box (Item Master) */
+ .editprices{display:grid;grid-template-rows:auto auto;grid-auto-flow:column;grid-auto-columns:minmax(110px,1fr);
+             gap:10px 14px;margin-top:6px;overflow-x:auto}
+ .editprices label{display:block;color:var(--muted);font-size:13px}
+ .editprices input{padding:7px 9px;font-size:14px}
+ .editprices input::placeholder{color:#7d786e}
+ .fixed{font-size:11px;color:#1c1b19;background:#f2d675;border-radius:6px;padding:0 5px;margin-left:3px;vertical-align:1px}
  @media (max-width:640px){ .editgrid{grid-template-columns:1fr} }
  /* "Create this bundle ...?" box (same as Item Master's Create in website, shopify_create.WEB_CSS) */
  .webask-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:1000}
@@ -968,9 +982,12 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
   <div class="meta">SKU <b>{{ b.sku }}</b> · Discount <b>{% if b.discount_type == 'percent' %}{{ '%g' % b.discount_value }}%{% else %}AED {{ '{:,.2f}'.format(b.discount_value) }}{% endif %}</b></div>
 
   <div class="facts">
-    <div><div class="plabel">Bundle price</div><div class="pval gold">AED {{ '{:,.2f}'.format(b.bundle_price) }}</div></div>
-    <div><div class="plabel">Was</div><div class="pval">AED {{ '{:,.2f}'.format(b.total_price) }}</div></div>
-    <div><div class="plabel">Discount</div><div class="pval">AED {{ '{:,.2f}'.format(b.discount_aed) }}</div></div>
+    {# SECTION 11: the UAE price as sold (a typed UAE price wins over the automatic one) #}
+    {% set u = b.markets.get('uae_price') or (b.bundle_price, b.total_price, false, false) %}
+    {% set uwas = u[1] if u[1] is not none else u[0] %}
+    <div><div class="plabel">Bundle price{% if u[2] %} <span class="fixed">fixed</span>{% endif %}</div><div class="pval gold">AED {{ '{:,.2f}'.format(u[0]) }}</div></div>
+    <div><div class="plabel">Was</div><div class="pval">AED {{ '{:,.2f}'.format(uwas) }}</div></div>
+    <div><div class="plabel">Discount</div><div class="pval">AED {{ '{:,.2f}'.format([uwas - u[0], 0]|max) }}</div></div>
     <div><div class="plabel">Products</div><div class="pval">{{ b['items']|sum(attribute='qty') }}</div></div>
     <div><div class="plabel">Listing</div><div class="pval {{ 'off' if b.ended else 'on' }}">{% if b.ended %}Ended {{ b.active_until.strftime('%d %b %Y') }}{% elif b.active_until %}Until {{ b.active_until.strftime('%d %b %Y') }}{% else %}Active · no end date{% endif %}</div></div>
   </div>
@@ -980,8 +997,9 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
   <div class="prices">
     {% for c in markets %}
     {% set mp = b.markets.get(c) %}
-    <div><div class="plabel">{{ labels[c] }}</div><div class="pval">{% if mp %}{{ '{:,.2f}'.format(mp[0]) }}{% else %}<span class="none">-</span>{% endif %}</div>
-      <div class="plabel cmp">{{ labels[c].replace(' price', '') }} comparison</div><div class="pval cmpval">{% if mp %}{{ '{:,.2f}'.format(mp[1]) }}{% else %}<span class="none">-</span>{% endif %}</div></div>
+    {# mp = (price, crossed-out, price typed?, crossed-out typed?) - typed ones say "fixed" (SECTION 11) #}
+    <div><div class="plabel">{{ labels[c] }}{% if mp and mp[2] %} <span class="fixed">fixed</span>{% endif %}</div><div class="pval">{% if mp %}{{ '{:,.2f}'.format(mp[0]) }}{% else %}<span class="none">-</span>{% endif %}</div>
+      <div class="plabel cmp">{{ labels[c].replace(' price', '') }} comparison{% if mp and mp[3] %} <span class="fixed">fixed</span>{% endif %}</div><div class="pval cmpval">{% if mp and mp[1] is not none %}{{ '{:,.2f}'.format(mp[1]) }}{% else %}<span class="none">-</span>{% endif %}</div></div>
     {% endfor %}
   </div>
 
@@ -1014,6 +1032,17 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
     <div class="eadd"><input placeholder="+ Add product: search SKU, brand, name ..." autocomplete="off"
                              oninput="bEditFind({{ b.id }}, this)" onblur="setTimeout(function () { bEditHide({{ b.id }}); }, 200)">
       <div class="epop" id="bepop-{{ b.id }}" hidden></div></div>
+    {# SECTION 11: prices like Item Master - one column per market, crossed-out price UNDER its price.
+       EMPTY box = automatic (grey = the automatic value); a typed number stays fixed until the box is emptied #}
+    {% if typed_ok %}
+    <div class="plabel" style="margin-top:12px">Prices (empty box = automatic: the perfumes' prices minus the discount)</div>
+    <div class="editprices">
+      {% for c in markets %}{% set cc = c.replace('_price', '_comparison_price') %}
+      <div><label>{{ labels[c] }}</label><input name="{{ c }}" type="number" step="0.01" min="0" inputmode="decimal" oninput="bEditSum({{ b.id }})"></div>
+      <div><label>{{ labels[cc] }}</label><input name="{{ cc }}" type="number" step="0.01" min="0" inputmode="decimal"></div>
+      {% endfor %}
+    </div>
+    {% endif %}
     <div class="esum" id="besum-{{ b.id }}"></div>
     <div class="editbtns">
       {# ticked = after Save also update the bundle in Shopify (only shown when it is in Shopify) #}
@@ -1178,6 +1207,16 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
     f.elements.discount_value.value = b.discount_value;
     f.elements.discount_type.value = b.discount_type;
     f.elements.active_until.value = b.active_until || "";
+    // SECTION 11 price boxes: typed value in the box, the automatic value in grey (empty box = automatic)
+    Object.keys(b.auto || {}).concat(Object.keys(b.typed || {})).forEach(function (c) {
+      var t = (b.typed || {})[c] || [null, null], a = (b.auto || {})[c];
+      var cc = c.replace("_price", "_comparison_price");
+      if (!f.elements[c]) return;
+      f.elements[c].value = t[0] != null ? t[0] : "";
+      f.elements[cc].value = t[1] != null ? t[1] : "";
+      f.elements[c].placeholder = a ? Number(a[0]).toFixed(2) + " auto" : "no auto price";
+      f.elements[cc].placeholder = a ? Number(a[1]).toFixed(2) + " auto" : "";
+    });
     var m = document.getElementById("beditmsg-" + id);
     m.dataset.hint = m.dataset.hint || m.textContent; m.className = "editmsg"; m.textContent = m.dataset.hint;
     f.hidden = false;
@@ -1216,10 +1255,17 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
     var v = parseFloat(f.elements.discount_value.value) || 0;
     var disc = f.elements.discount_type.value === "percent" ? Math.round(total * v) / 100 : v;
     if (!f.elements.title.dataset.touched) f.elements.title.value = bDefTitle(st.lines);
+    var auto = Math.max(0, total - disc), uae = f.elements.uae_price;    // SECTION 11: a typed UAE price wins
+    if (uae) {
+      uae.placeholder = auto.toFixed(2) + " auto";
+      if (f.elements.uae_comparison_price) f.elements.uae_comparison_price.placeholder = total.toFixed(2) + " auto";
+    }
+    var typed = uae && uae.value.trim() !== "" ? parseFloat(uae.value) : null;
     s.textContent = st.lines.length + " product" + (st.lines.length === 1 ? "" : "s") + " · Products total AED " +
                     total.toFixed(2) + " · discount AED " + disc.toFixed(2) + " · ";
     var b = document.createElement("b");
-    b.textContent = "Bundle price AED " + Math.max(0, total - disc).toFixed(2);
+    b.textContent = typed != null && !isNaN(typed) ? "Bundle price AED " + typed.toFixed(2) + " (typed, fixed)"
+                                                   : "Bundle price AED " + auto.toFixed(2);
     s.appendChild(b);
   }
   var bFindT = {};
@@ -1266,7 +1312,11 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       m.className = "editmsg err"; m.textContent = "Pick {{ min_items }} to {{ max_items }} products."; return;
     }
     btn.disabled = true; btn.textContent = "Saving ... (checks Shopify stock)"; m.className = "editmsg"; m.textContent = "";
-    var tb = f.querySelector(".toshop-box");
+    var tb = f.querySelector(".toshop-box"), prices = null;
+    if (f.elements.uae_price) {                       // SECTION 11: the 10 price boxes (empty = automatic)
+      prices = {};
+      f.querySelectorAll(".editprices input").forEach(function (i) { prices[i.name] = i.value.trim(); });
+    }
     try {
       var r = await fetch("/bundle/update", {method: "POST", headers: {"Content-Type": "application/json"},
                           body: JSON.stringify({id: id,
@@ -1275,7 +1325,8 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
                                                 discount_type: f.elements.discount_type.value,
                                                 discount_value: f.elements.discount_value.value,
                                                 active_until: f.elements.active_until.value,
-                                                to_shopify: tb ? tb.checked : false})});
+                                                to_shopify: tb ? tb.checked : false,
+                                                prices: prices || undefined})});
       var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
       if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
       console.log("[BUNDLE-EDIT] #" + id + ": saved" + (d.shopify ? " | shopify: " + JSON.stringify(d.shopify) : ""));
@@ -1422,12 +1473,18 @@ def bundle_list():
                     gone[r["fi"]] = "DELETED from the website"
         # 2026-12-07 (Item Master design): every bundle's price in the 5 markets, same rule as 'Create in website'
         have = market_rows(cur, fis)
+        typed = typed_prices(cur, [b["id"] for b in rows]) if new else {}     # SECTION 11
         for b in rows:
             try:
-                b["markets"] = {c: (float(p), float(t)) for c, (p, t) in market_prices_from(b, have)[0].items()}
+                auto = market_prices_from(b, have)[0]
+                b["auto"] = {c: (float(p), float(t)) for c, (p, t) in auto.items()}
+                b["typed"] = {c: tuple(float(v) if v is not None else None for v in pt)
+                              for c, pt in typed.get(b["id"], {}).items()}
+                b["markets"] = {c: (float(p), float(t) if t is not None else None, tp, tc)
+                                for c, (p, t, tp, tc) in effective_prices(auto, typed.get(b["id"])).items()}
             except Exception as ex:                          # the page still opens
                 log(f"[BUNDLE] list: market prices of #{b['id']} not worked out: {ex}")
-                b["markets"] = {}
+                b["auto"], b["typed"], b["markets"] = {}, {}, {}
     finally:
         conn.close()
     today = today_ae()
@@ -1446,7 +1503,9 @@ def bundle_list():
                      "active_until": b["active_until"].isoformat() if b.get("active_until") else "",
                      "items": [{"fi": it.get("fi"), "sku": it.get("sku"), "name": it.get("name"),
                                 "price": float(it["price"]) if it.get("price") is not None else None,
-                                "qty": int(it.get("qty") or 1)} for it in b["items"] or []]}
+                                "qty": int(it.get("qty") or 1)} for it in b["items"] or []],
+                     # SECTION 11: typed prices (box values) + automatic ones (grey placeholders)
+                     "typed": b.get("typed") or {}, "auto": b.get("auto") or {}}
     nav_html, nav_css = _nav("bundle-list")
     log(f"[BUNDLE] list: {len(rows)} bundles{f' for {q!r}' if q else ''} "
         f"(from {'sales.bundles - new tables' if new else 'old table bundles'})")
@@ -1454,7 +1513,8 @@ def bundle_list():
     import item_edit
     return render_template_string(LIST_HTML, nav_html=nav_html, nav_css=nav_css, rows=rows, q=q, admin=is_admin(),
                                   shop=sc.SHOP, markets=item_edit.PRICE_COLS, labels=item_edit.EDIT_LABELS,
-                                  min_items=MIN_ITEMS, max_items=MAX_ITEMS, max_qty=MAX_QTY)
+                                  min_items=MIN_ITEMS, max_items=MAX_ITEMS, max_qty=MAX_QTY,
+                                  typed_ok=new)
 
 
 @bundle_bp.post("/bundle/delete")
@@ -1504,6 +1564,7 @@ def init(connect, read_airtable=None):
         try:
             conn.cursor().execute(BUNDLES_CREATE)
             conn.commit()
+            ensure_prices_table(conn)                        # SECTION 11: sales.bundle_prices (once)
         finally:
             conn.close()
     except Exception as ex:
@@ -1999,6 +2060,10 @@ def shopify_push(bid, user):
                 prods = {r["fi"]: r for r in product_rows(cur, " WHERE im.fi_record_id = ANY(%s)",
                                                           [[it["fi"] for it in b["items"]]], limit=MAX_ITEMS + 1)}
                 prices, left_out = market_prices(cur, b)
+                # SECTION 11: typed prices win; a market with a typed price is no longer "left out"
+                eff = effective_prices(prices, typed_prices(cur, [bid]).get(bid) if use_new(cur) else None)
+                left_out = [m for m in left_out if not any(m.startswith(item_edit.MARKET_NAMES[c]) for c in eff)]
+                prices = {c: (p, t if t is not None else p) for c, (p, t, _, _) in eff.items()}
                 conn.commit()
             finally:
                 conn.close()
@@ -2236,3 +2301,102 @@ def bundle_description():
     log(f"[BUNDLE] {g.get('user')} created the description of #{bid} ({len(desc)} characters)"
         + (f" | {note}" if note else ""))
     return jsonify({"ok": True, "id": bid, "description": desc, "note": note})
+
+
+# ============================================================ SECTION 11: typed prices (2026-12-07)
+# User: "how to edit prices in bundle" -> "yes add price boxes like item master". The bundle's Edit (inside the card)
+# gets Item Master's 5 market columns, each = price box over its crossed-out price box. The owner chose a NEW TABLE
+# sales.bundle_prices (db_v2/002_bundle_prices.sql), one row per bundle per market:
+#   * EMPTY box = AUTOMATIC (SECTION 9 market_prices: perfumes' market prices x qty minus the discount %; the
+#     crossed-out price = the perfumes' total). The box shows that automatic value in grey.
+#   * a TYPED price stays fixed (also when perfume prices or the discount change) until the box is emptied again.
+# Used everywhere a bundle price is shown or sent: the card (marked "fixed"), Edit's live price, Shopify.
+# Only with the new tables (sales.bundles); the old table `bundles` has no typed prices.
+CHANNEL_OF = {"uae_price": "web_uae", "asia_price": "web_asia", "kuwait_price": "web_kuwait",
+              "america_price": "web_america", "qatar_price": "web_qatar"}     # = newdb.MARKETS
+PRICES_FILE = "002_bundle_prices.sql"
+
+
+def ensure_prices_table(conn):
+    """Test database with the new tables: run db_v2 files not run yet (= 002_bundle_prices.sql) ONCE, with a lock so
+    two website workers starting together cannot both run it. Never on the production database."""
+    import newdb
+    if newdb.db_name() == newdb.PRODUCTION_DB:
+        return
+    cur = conn.cursor()
+    cur.execute("SELECT to_regclass('sales.bundles') IS NOT NULL, to_regclass('sales.bundle_prices') IS NOT NULL")
+    has_sales, has_prices = cur.fetchone()
+    if not has_sales or has_prices:
+        return
+    cur.execute("SELECT pg_advisory_xact_lock(2026120701)")
+    report = {}
+    newdb.apply_migrations(cur, report)
+    conn.commit()
+    log(f"[BUNDLE] database v2 files applied for typed bundle prices: {report.get('step1_new_files')}")
+
+
+def typed_prices(cur, bids):
+    """{bundle id: {price column: (price or None, crossed-out or None)}} - only what was typed."""
+    cur.execute("SELECT to_regclass('sales.bundle_prices') IS NOT NULL AS ok")
+    r = cur.fetchone()
+    if not (r["ok"] if isinstance(r, dict) else r[0]) or not bids:
+        return {}
+    col_of = {v: k for k, v in CHANNEL_OF.items()}
+    cur.execute("SELECT bundle_id, channel_code, price, compare_at_price FROM sales.bundle_prices "
+                "WHERE bundle_id = ANY(%s)", (list(bids),))
+    out = {}
+    for row in cur.fetchall():
+        bid, ch, p, c = (row["bundle_id"], row["channel_code"], row["price"], row["compare_at_price"]) \
+            if isinstance(row, dict) else row
+        if ch in col_of:
+            out.setdefault(bid, {})[col_of[ch]] = (p, c)
+    return out
+
+
+def effective_prices(auto, typed):
+    """auto = market_prices() {col: (price, total)}; typed = typed_prices()[bid].
+    -> {col: (price, crossed-out or None, price typed?, crossed-out typed?)} - a market with no price is left out."""
+    out = {}
+    for col in CHANNEL_OF:
+        a, (tp, tc) = auto.get(col), (typed or {}).get(col, (None, None))
+        price = money(tp) if tp is not None else (a[0] if a else None)
+        if price is None:
+            continue
+        cmp_ = money(tc) if tc is not None else (a[1] if a else None)
+        out[col] = (price, cmp_, tp is not None, tc is not None)
+    return out
+
+
+def save_typed_prices(cur, bid, prices, user):
+    """prices = {uae_price: "25", uae_comparison_price: "", ...} from Edit. Empty = automatic (row removed).
+    BundleError when a box is not a number / not above 0."""
+    rows = []
+    for col, ch in CHANNEL_OF.items():
+        vals = []
+        for key in (col, col.replace("_price", "_comparison_price")):
+            txt = str((prices or {}).get(key) or "").strip().replace(",", "")
+            if not txt:
+                vals.append(None)
+                continue
+            try:
+                v = money(txt)
+            except Exception:
+                raise BundleError(f"{key.replace('_', ' ')}: '{txt}' is not a number")
+            if v < 0 or (key == col and v == 0):
+                raise BundleError(f"{key.replace('_', ' ')} must be above 0 (empty = automatic)")
+            vals.append(v)
+        rows.append((ch, vals[0], vals[1]))
+    cur.execute("SELECT to_regclass('sales.bundle_prices') IS NOT NULL AS ok")
+    if not cur.fetchone()["ok"]:
+        if any(p is not None or c is not None for _, p, c in rows):
+            raise BundleError("typed prices are not set up on this database yet (db_v2/002_bundle_prices.sql)")
+        return
+    for ch, p, c in rows:
+        if p is None and c is None:
+            cur.execute("DELETE FROM sales.bundle_prices WHERE bundle_id = %s AND channel_code = %s", (bid, ch))
+        else:
+            cur.execute("""INSERT INTO sales.bundle_prices (bundle_id, channel_code, price, compare_at_price, updated_by)
+                           VALUES (%s, %s, %s, %s, %s)
+                           ON CONFLICT (bundle_id, channel_code) DO UPDATE SET price = EXCLUDED.price,
+                               compare_at_price = EXCLUDED.compare_at_price, updated_by = EXCLUDED.updated_by,
+                               updated_at = now()""", (bid, ch, p, c, user))
