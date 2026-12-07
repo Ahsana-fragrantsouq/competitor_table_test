@@ -26,7 +26,7 @@ Where things are (change them here):
   SECTION 7  hooks           -> init(): database connection from app.py
   SECTION 8  Airtable import -> 'Load bundles from Airtable' button (Bundle offers table): preview + load
   SECTION 9  Shopify         -> 'Create / Update in website' (POST /bundle/shopify): shopify_push(), market_prices(),
-                                _set_components() (native bundle), shopify_hide() (Remove -> Draft)
+                                _set_components() (native bundle), shopify_hide() (Delete -> Draft)
   SECTION 10 description     -> 'Create description' (POST /bundle/description): make_description() from the
                                 perfumes' notes in Item Master, same format as the Airtable bundle descriptions
 """
@@ -353,7 +353,8 @@ def bundle_update():
         return resp                                          # not saved -> nothing for Shopify
     d = resp.get_json()
     sid = _bundle_sid(bid)
-    if sid:
+    # 2026-12-07 Edit inside the card: 'Update in shopify' tick box (like Item Master); not sent = ticked
+    if sid and (request.get_json(silent=True) or {}).get("to_shopify", True):
         d["shopify"] = shopify_push(bid, g.get("user"))
     return jsonify(d)
 
@@ -855,7 +856,7 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
  .desc summary{cursor:pointer;color:var(--muted);font-size:13px}
  .desc-body{font-size:15px;line-height:1.45}
  .desc-body h5{font-size:15px;margin:10px 0 4px} .desc-body p{margin:6px 0}
- /* buttons: Edit / Remove outlined, Create description / Create in website yellow (like Item Master) */
+ /* buttons: Edit / Delete outlined, Create description / Create in website yellow (like Item Master) */
  .btnrow{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}
  .b-btn{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:8px 14px;font-weight:600;font-size:14px;
         cursor:pointer;font-family:inherit}
@@ -870,6 +871,50 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
  .rmmsg:empty{display:none}
  .date{color:#8b877f;font-size:13px;margin-top:10px}
  .empty{background:var(--card);border:1px dashed var(--line);border-radius:16px;padding:28px 20px;text-align:center;color:var(--muted)}
+ .b-btn:disabled[title]{opacity:.45;cursor:not-allowed}     /* Create in website: no description yet */
+ /* messages right under the buttons (Item Master .desc-msg) */
+ .bmsg{flex-basis:100%;text-align:right;font-size:13px;font-weight:400;white-space:pre-line}
+ .bmsg:empty{display:none} .bmsg.ok{color:#8cc58c} .bmsg.err{color:#e0806c}
+ @media (max-width:640px){ .bmsg{text-align:left} }
+ /* Edit boxes inside the card (same look as Item Master, item_edit.EDIT_CSS) */
+ .editbox{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+ .editgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 14px}
+ .editgrid .wide{grid-column:1 / -1}
+ .editgrid label{display:block;color:var(--muted);font-size:13px}
+ .editbox input,.editbox select{width:100%;box-sizing:border-box;margin-top:3px;background:var(--bg);color:var(--text);
+         border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:15px;font-family:inherit}
+ .dline{display:flex;gap:6px} .dline select{width:auto}
+ .elines{list-style:none;margin:6px 0 0;padding:0}
+ .elines li{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--line);font-size:15px}
+ .elines li:first-child{border-top:0}
+ .elines input{width:64px;margin:0;padding:6px 8px}
+ .elines .nm{flex:1;min-width:0} .elines .pr{color:var(--muted);white-space:nowrap}
+ .elines .x{background:none;border:1px solid var(--line);color:#e8836f;border-radius:8px;width:30px;height:30px;cursor:pointer;font-size:16px}
+ .eadd{position:relative;margin-top:8px}
+ .epop{position:absolute;left:0;right:0;top:100%;margin-top:4px;z-index:50;background:#fff;color:#1c1b19;border-radius:10px;
+       box-shadow:0 8px 28px rgba(0,0,0,.45);max-height:260px;overflow:auto;padding:4px 0}
+ .epop div{padding:7px 12px;cursor:pointer;font-size:14px} .epop div:hover{background:#eef2fb}
+ .epop small{color:#666} .epop .no{color:#888;cursor:default}
+ .esum{margin-top:10px;font-size:15px;color:var(--muted)} .esum b{color:#f2d675}
+ .editbtns{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:10px;flex-wrap:wrap}
+ .editbtns .save{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:8px 18px;font-weight:600;cursor:pointer}
+ .editbtns .cancel{background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:8px 14px;cursor:pointer}
+ .editbtns .save:disabled{opacity:.6;cursor:wait}
+ .editmsg{font-size:13px;margin-right:auto;color:var(--muted)} .editmsg.err{color:#e0806c}
+ .toshop{flex-basis:100%;display:flex;justify-content:flex-end;align-items:center;gap:7px;font-size:14px;cursor:pointer}
+ .toshop input{width:17px;height:17px;accent-color:#f2d675;margin:0}
+ @media (max-width:640px){ .editgrid{grid-template-columns:1fr} }
+ /* "Create this bundle ...?" box (same as Item Master's Create in website, shopify_create.WEB_CSS) */
+ .webask-bg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:1000}
+ .webask{background:#fff;color:#1c1b19;border-radius:14px;padding:22px 24px;width:min(440px,calc(100vw - 32px));
+         box-shadow:0 10px 40px rgba(0,0,0,.4);font-size:15px}
+ .webask p{margin:0 0 14px}
+ .webask label{display:flex;gap:8px;align-items:center;font-weight:600;cursor:pointer}
+ .webask label input{width:18px;height:18px}
+ .webask .btns{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
+ .webask button{border:0;border-radius:18px;padding:8px 20px;font-weight:600;font-size:14px;cursor:pointer}
+ .webask .ok{background:#0b57d0;color:#fff} .webask .ok:disabled{opacity:.4;cursor:not-allowed}
+ .webask .no{background:#dfe5f3;color:#0b57d0}
 </style></head><body><div class="page">
 <div class="topbar"><h1>Bundles</h1>
   {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
@@ -900,14 +945,21 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       {# bundle stock = smallest (perfume stock / qty); 0 after Active until or when a perfume was deleted #}
       <div class="stockqty{{ ' out' if b.stock == 0 else '' }}">Stock {{ b.stock if b.stock is not none else '-' }}</div>
       {% if admin %}
+      {# 2026-12-07 (user: "not only delete edit, create description, update in website everything like item master"):
+         same buttons, order and messages as Item Master: Edit | Delete | Create in website | Create product description,
+         the messages right under the buttons #}
       <div class="btnrow">
-        {# Edit -> /bundle/edit/<id> = the form filled in; Remove: confirm box -> POST /bundle/delete -> card disappears #}
-        <a class="edit-btn" href="/bundle/edit/{{ b.id }}">Edit</a>
-        <button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Remove</button>
-        {# SECTION 10: Create description (asks before replacing one) #}
-        <button type="button" class="b-btn" data-id="{{ b.id }}" data-has="{{ 1 if b.description else 0 }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="bundleDesc(this)">Create description</button>
-        {# SECTION 9: Create in website (not in Shopify yet) / Update in website (already there) #}
-        <button type="button" class="b-btn" data-id="{{ b.id }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button>
+        {# Edit -> the edit boxes INSIDE this card (form below); Delete: confirm box -> POST /bundle/delete #}
+        <button type="button" class="edit-btn" onclick="bEditOpen({{ b.id }})">Edit</button>
+        <button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Delete</button>
+        {# SECTION 9: Create in website (only ON when there is a description, like Item Master) / Update in website #}
+        <button type="button" class="b-btn" id="webbtn-{{ b.id }}" data-id="{{ b.id }}" data-in="{{ 1 if b.shopify_id else 0 }}"
+                {% if not b.shopify_id and not b.description %}disabled title="Create the product description first"{% endif %}
+                onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button>
+        {# SECTION 10: Create product description (asks before replacing one) #}
+        <button type="button" class="b-btn" data-id="{{ b.id }}" data-has="{{ 1 if b.description else 0 }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="bundleDesc(this)">Create product description</button>
+        <div class="bmsg" id="shmsg-{{ b.id }}"></div>
+        <div class="bmsg" id="dsmsg-{{ b.id }}"></div>
       </div>
       <div class="hist"><a href="/history?table=bundles&record={{ b.id }}" target="_blank">Change history</a>{% if b.shopify_id %} · <a href="/item-master/history?fi=bundle-{{ b.id }}" target="_blank">Run history</a>{% endif %}</div>
       {% endif %}
@@ -945,9 +997,33 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
   {# SECTION 10: the description (opens on click) #}
   <details class="shop desc" id="desc-{{ b.id }}"{% if not b.description %} hidden{% endif %}><summary>Description</summary>
     <div class="desc-body" id="descbody-{{ b.id }}">{{ (b.description or '')|safe }}</div></details>
-  <div class="rmmsg" id="dsmsg-{{ b.id }}"></div>
-  <div class="rmmsg" id="shmsg-{{ b.id }}"></div>
-  <div class="rmmsg err" id="rmmsg-{{ b.id }}"></div>
+
+  {# Edit boxes INSIDE the card, hidden until Edit is clicked (like Item Master's item_edit.EDIT_FORM).
+     data-b = the bundle as saved (put back on Cancel); the products rows are drawn by bEditDraw() #}
+  {% if admin %}
+  <form class="editbox" id="bedit-{{ b.id }}" hidden data-b='{{ b.edit|tojson }}' onsubmit="bEditSave({{ b.id }}, this); return false;">
+    <div class="editgrid">
+      <div class="wide"><label>Bundle title</label><input name="title" maxlength="300" oninput="this.dataset.touched = '1'; bEditSum({{ b.id }})"></div>
+      <div><label>Discount</label>
+        <div class="dline"><input name="discount_value" type="number" step="0.01" min="0" inputmode="decimal" oninput="bEditSum({{ b.id }})">
+          <select name="discount_type" onchange="bEditSum({{ b.id }})"><option value="amount">AED</option><option value="percent">%</option></select></div></div>
+      <div><label>Active until (empty = no end date)</label><input name="active_until" type="date"></div>
+    </div>
+    <div class="plabel" style="margin-top:12px">Products ({{ min_items }} to {{ max_items }}, each with its quantity)</div>
+    <ul class="elines" id="belines-{{ b.id }}"></ul>
+    <div class="eadd"><input placeholder="+ Add product: search SKU, brand, name ..." autocomplete="off"
+                             oninput="bEditFind({{ b.id }}, this)" onblur="setTimeout(function () { bEditHide({{ b.id }}); }, 200)">
+      <div class="epop" id="bepop-{{ b.id }}" hidden></div></div>
+    <div class="esum" id="besum-{{ b.id }}"></div>
+    <div class="editbtns">
+      {# ticked = after Save also update the bundle in Shopify (only shown when it is in Shopify) #}
+      {% if b.shopify_id %}<label class="toshop"><input type="checkbox" class="toshop-box" checked> Update in shopify</label>{% endif %}
+      <span class="editmsg" id="beditmsg-{{ b.id }}">SKU = the products' SKUs joined. Every product needs stock in Shopify.</span>
+      <button type="button" class="cancel" onclick="bEditClose({{ b.id }})">Cancel</button>
+      <button type="submit" class="save">Save</button>
+    </div>
+  </form>
+  {% endif %}
   <div class="date">Added by {{ b.created_by or '-' }} on {{ b.created_at.strftime('%d %b %Y, %H:%M') }}{% if b.updated_at %} · changed by {{ b.updated_by or '-' }} on {{ b.updated_at.strftime('%d %b %Y, %H:%M') }}{% endif %}</div>
 </div>
 {% else %}
@@ -977,12 +1053,27 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       btn.disabled = false; btn.textContent = "Load bundles from Airtable";
     }
   }
-  // ---- Create description (admins, bundle.py SECTION 10): from the perfumes' notes in Item Master ----
+  // ---- 2026-12-07 (user: "everything like item master"): the buttons work like Item Master's ----
+  // message right under the buttons + " · View run" (Run history), like description_gen / shopify_create
+  function bMsg(id, kind, cls, text, runId) {
+    var m = document.getElementById(kind + "msg-" + id);
+    m.className = "bmsg" + (cls ? " " + cls : ""); m.textContent = text;
+    if (runId) {
+      var a = document.createElement("a");
+      a.href = "/item-master/history?run=" + runId; a.target = "_blank"; a.textContent = "View run";
+      a.style.color = "inherit";
+      m.appendChild(document.createTextNode(" · ")); m.appendChild(a);
+    }
+  }
+  // ---- Create product description (admins, bundle.py SECTION 10): from the perfumes' notes in Item Master ----
   async function bundleDesc(btn) {
-    var id = btn.dataset.id, m = document.getElementById("dsmsg-" + id);
-    if (btn.dataset.has === "1" && !confirm("This bundle already has a description. Replace it with a new one " +
-                                            "made from the perfumes' notes in Item Master?")) return;
-    btn.disabled = true; btn.textContent = "Creating ..."; m.className = "rmmsg"; m.textContent = "";
+    var id = btn.dataset.id;
+    if (btn.dataset.has === "1" &&
+        !confirm("This bundle already has a description. Replace it with a new one made from the perfumes' notes?")) {
+      console.log("[BUNDLE] description #" + id + ": cancelled (kept the old description)");
+      return;
+    }
+    btn.disabled = true; btn.textContent = "Creating ..."; bMsg(id, "ds", "", "");
     try {
       var r = await fetch("/bundle/description", {method: "POST", headers: {"Content-Type": "application/json"},
                                                   body: JSON.stringify({id: parseInt(id, 10)})});
@@ -990,64 +1081,214 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
       document.getElementById("descbody-" + id).innerHTML = d.description;
       var box = document.getElementById("desc-" + id); box.hidden = false; box.open = true;
-      btn.dataset.has = "1"; m.className = "rmmsg ok";
-      m.textContent = "Description created and saved." + (d.note ? "\n" + d.note : "") +
-                      (btn.dataset.in === "1" ? "\nPress 'Update in website' to send it to Shopify." : "");
+      btn.dataset.has = "1";
+      bMsg(id, "ds", "ok", "Description created (" + d.description.length + " characters) and saved in the database." +
+           (d.note ? " " + d.note + "." : "") +
+           (btn.dataset.in === "1" ? " Press 'Update in website' to send it to Shopify." : ""));
+      var web = document.getElementById("webbtn-" + id);   // 'Create in website' needs a description -> now on
+      if (web) { web.disabled = false; web.title = ""; }
       console.log("[BUNDLE] description #" + id + ": " + d.description.length + " characters");
     } catch (e) {
-      m.className = "rmmsg err"; m.textContent = "Description not created: " + e.message;
+      bMsg(id, "ds", "err", "Not created: " + e.message);
       console.log("[BUNDLE] description #" + id + " failed: " + e.message);
     }
-    btn.disabled = false; btn.textContent = "Create description";
+    btn.disabled = false; btn.textContent = "Create product description";
   }
-  // ---- Create / Update in website (admins, bundle.py SECTION 9): the bundle as a Shopify native bundle ----
+  // ---- Create / Update in website (admins, bundle.py SECTION 9): the same white box as Item Master ----
+  // Create: OK only works after "Perfume images uploaded" is ticked (the bundle uses the perfumes' pictures)
+  function bAsk(update) {
+    return new Promise(function (done) {
+      var bg = document.createElement("div");
+      bg.className = "webask-bg";
+      bg.innerHTML = '<div class="webask" role="dialog"><p>' + (update
+          ? "Update this bundle on {{ shop }} (Shopify) now? Title, description, perfumes and the 5 market prices are sent again."
+          : "Create this bundle on {{ shop }} (Shopify) now? It is linked to its perfumes, so its stock follows theirs.") +
+        '</p>' + (update ? '' : '<label><input type="checkbox" class="imgs"> Perfume images uploaded</label>') +
+        '<div class="btns"><button type="button" class="ok"' + (update ? '' : ' disabled') + '>OK</button>' +
+        '<button type="button" class="no">Cancel</button></div></div>';
+      var box = bg.querySelector(".imgs"), ok = bg.querySelector(".ok");
+      if (box) box.onchange = function () { ok.disabled = !box.checked; };     // OK on/off with the checkbox
+      function close(v) { document.removeEventListener("keydown", esc); bg.remove(); done(v); }
+      function esc(e) { if (e.key === "Escape") close(false); }
+      ok.onclick = function () { if (!box || box.checked) close(true); };
+      bg.querySelector(".no").onclick = function () { close(false); };
+      bg.onclick = function (e) { if (e.target === bg) close(false); };   // click outside = Cancel
+      document.addEventListener("keydown", esc);
+      document.body.appendChild(bg);
+      (box || ok).focus();
+    });
+  }
   async function toShopify(btn) {
-    var id = btn.dataset.id, upd = btn.dataset.in === "1", m = document.getElementById("shmsg-" + id), was = btn.textContent;
-    if (!confirm((upd ? "Update this bundle in Shopify ({{ shop }})?\n\nTitle, perfumes and the 5 market prices are sent again."
-                      : "Create this bundle in Shopify ({{ shop }})?\n\nIt becomes a product linked to its perfumes: its stock " +
-                        "follows theirs, and selling it lowers their stock. Prices are set in all 5 markets."))) return;
-    btn.disabled = true; btn.textContent = upd ? "Updating ..." : "Creating ..."; m.className = "rmmsg"; m.textContent = "";
+    var id = btn.dataset.id, upd = btn.dataset.in === "1", was = btn.textContent;
+    if (!(await bAsk(upd))) { console.log("[BUNDLE] Shopify #" + id + ": cancelled"); return; }
+    btn.disabled = true; btn.textContent = (upd ? "Updating" : "Creating") + " ... (up to 1 min)"; bMsg(id, "sh", "", "");
     try {
       var r = await fetch("/bundle/shopify", {method: "POST", headers: {"Content-Type": "application/json"},
                                               body: JSON.stringify({id: parseInt(id, 10)})});
       var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
       if (d.shopify_id) {                             // product made in Shopify (even if a later step failed)
-        was = "Update in website"; btn.dataset.in = "1";
-        var rm0 = document.querySelector('.rm[data-id="' + id + '"]'); if (rm0) rm0.dataset.in = "1";
+        was = "Update in website";
+        document.querySelectorAll('[data-id="' + id + '"]').forEach(function (b) { b.dataset.in = "1"; });
       }
-      if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
-      m.className = "rmmsg ok";
-      m.textContent = (upd ? "Updated" : "Created") + " in Shopify (product " + d.shopify_id + ")." + (d.note ? "\n" + d.note : "");
-      btn.textContent = "Update in website"; btn.dataset.in = "1";
-      var db = document.querySelector('button[onclick="bundleDesc(this)"][data-id="' + id + '"]'); if (db) db.dataset.in = "1";
-      var rm = document.querySelector('.rm[data-id="' + id + '"]'); if (rm) rm.dataset.in = "1";
+      if (!d.ok) { var er = new Error(d.error || ("HTTP " + r.status)); er.run = d.run_id; throw er; }
+      bMsg(id, "sh", "ok", (upd ? "Updated" : "Created") + " on the website - Shopify ID " + d.shopify_id + "." +
+           (d.note ? " " + d.note + "." : ""), d.run_id);
       console.log("[BUNDLE] Shopify #" + id + ": " + JSON.stringify(d));
     } catch (e) {
-      m.className = "rmmsg err"; m.textContent = "Shopify: " + e.message; btn.textContent = was;
+      bMsg(id, "sh", "err", "Not " + (upd ? "updated" : "created") + ": " + e.message, e.run);
       console.log("[BUNDLE] Shopify #" + id + " failed: " + e.message);
     }
-    btn.disabled = false;
+    btn.disabled = false; btn.textContent = was;
   }
-  // ---- Remove a bundle (admins): from our list; one in Shopify is set to Draft there (hidden, not deleted) ----
+  // ---- Delete a bundle (admins; was 'Remove' until 2026-12-07, user: "instead of remove button in bundle make
+  //      that delete button"): from our list; one in Shopify is set to Draft there (hidden, not deleted) ----
   async function removeBundle(btn) {
-    var id = btn.dataset.id, msg = document.getElementById("rmmsg-" + id);
-    if (!confirm("Remove this bundle?\n\n" + btn.dataset.title + "\n\nIt is deleted from our list" +
-                 (btn.dataset.in === "1" ? " and set to Draft (hidden) in Shopify." : " (it is not in Shopify)."))) return;
-    btn.disabled = true; btn.textContent = "Removing ...";
+    var id = btn.dataset.id;
+    if (!confirm("Delete this bundle?\n\n" + btn.dataset.title + "\n\nIt is deleted from the Bundles list" +
+                 (btn.dataset.in === "1" ? " and set to Draft (hidden) in Shopify - not deleted there."
+                                         : ". It is not in Shopify."))) return;
+    btn.disabled = true; btn.textContent = "Deleting ...";
     try {
       var r = await fetch("/bundle/delete", {method: "POST", headers: {"Content-Type": "application/json"},
                                              body: JSON.stringify({id: parseInt(id, 10)})});
       var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
       if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
-      if (d.shopify_error) alert("Removed from our list, but NOT set to Draft in Shopify: " + d.shopify_error +
+      if (d.shopify_error) alert("Deleted from our list, but NOT set to Draft in Shopify: " + d.shopify_error +
                                  "\nHide it in Shopify by hand (product " + d.shopify_id + ").");
       document.getElementById("bundle-" + id).remove();
       var c = document.getElementById("bcount"), n = document.querySelectorAll(".bcard").length;
       if (c) c.innerHTML = "<b>" + n + "</b> bundle" + (n === 1 ? "" : "s") + ".";
-      console.log("[BUNDLE] removed #" + id);
+      console.log("[BUNDLE] deleted #" + id);
     } catch (e) {
-      btn.disabled = false; btn.textContent = "Remove"; msg.textContent = "Not removed: " + e.message;
-      console.log("[BUNDLE] remove #" + id + " failed: " + e.message);
+      alert("Not deleted: " + e.message);
+      console.log("[BUNDLE] delete #" + id + " failed: " + e.message);
+      btn.disabled = false; btn.textContent = "Delete";
+    }
+  }
+  // ---- Edit INSIDE the card (admins, like Item Master): title, discount, active until, products + quantities.
+  //      Save = POST /bundle/update (same checks as the Create bundle form: 2-5 products, Shopify stock) ----
+  var BE = {};                                        // bundle id -> {lines: [{fi, sku, name, price, qty}]}
+  function bDefTitle(lines) { return lines.map(function (l) { return l.name || l.sku || ""; }).join(" + "); }
+  function bEditOpen(id) {
+    var f = document.getElementById("bedit-" + id), b = JSON.parse(f.dataset.b);   // as saved (Cancel = drop changes)
+    BE[id] = {lines: b.items.map(function (it) {
+      return {fi: it.fi, sku: it.sku, name: it.name, price: it.price, qty: it.qty}; })};
+    f.elements.title.value = b.title;
+    f.elements.title.dataset.touched = b.title === bDefTitle(BE[id].lines) ? "" : "1";  // own title = kept
+    f.elements.discount_value.value = b.discount_value;
+    f.elements.discount_type.value = b.discount_type;
+    f.elements.active_until.value = b.active_until || "";
+    var m = document.getElementById("beditmsg-" + id);
+    m.dataset.hint = m.dataset.hint || m.textContent; m.className = "editmsg"; m.textContent = m.dataset.hint;
+    f.hidden = false;
+    bEditDraw(id);
+    console.log("[BUNDLE-EDIT] #" + id + ": edit opened");
+  }
+  function bEditClose(id) {
+    document.getElementById("bedit-" + id).hidden = true;
+    delete BE[id];
+    console.log("[BUNDLE-EDIT] #" + id + ": cancelled");
+  }
+  function bEditDraw(id) {
+    var ul = document.getElementById("belines-" + id);
+    ul.textContent = "";
+    BE[id].lines.forEach(function (l, i) {
+      var li = document.createElement("li");
+      var q = document.createElement("input");
+      q.type = "number"; q.min = 1; q.max = {{ max_qty }}; q.value = l.qty; q.title = "Quantity";
+      q.oninput = function () { l.qty = parseInt(q.value, 10) || 0; bEditSum(id); };
+      var nm = document.createElement("span"); nm.className = "nm";
+      nm.textContent = "x " + (l.name || "") + " (" + (l.sku || "no SKU") + ")";
+      var pr = document.createElement("span"); pr.className = "pr";
+      pr.textContent = l.price != null ? "AED " + Number(l.price).toFixed(2) + " each" : "no UAE price";
+      var x = document.createElement("button");
+      x.type = "button"; x.className = "x"; x.textContent = "×"; x.title = "Take out of the bundle";
+      x.onclick = function () { BE[id].lines.splice(i, 1); bEditDraw(id); };
+      li.appendChild(q); li.appendChild(nm); li.appendChild(pr); li.appendChild(x);
+      ul.appendChild(li);
+    });
+    bEditSum(id);
+  }
+  function bEditSum(id) {                             // live: products total, discount, bundle price (+ auto title)
+    var f = document.getElementById("bedit-" + id), s = document.getElementById("besum-" + id), st = BE[id];
+    if (!st) return;
+    var total = st.lines.reduce(function (t, l) { return t + (Number(l.price) || 0) * (l.qty || 0); }, 0);
+    var v = parseFloat(f.elements.discount_value.value) || 0;
+    var disc = f.elements.discount_type.value === "percent" ? Math.round(total * v) / 100 : v;
+    if (!f.elements.title.dataset.touched) f.elements.title.value = bDefTitle(st.lines);
+    s.textContent = st.lines.length + " product" + (st.lines.length === 1 ? "" : "s") + " · Products total AED " +
+                    total.toFixed(2) + " · discount AED " + disc.toFixed(2) + " · ";
+    var b = document.createElement("b");
+    b.textContent = "Bundle price AED " + Math.max(0, total - disc).toFixed(2);
+    s.appendChild(b);
+  }
+  var bFindT = {};
+  function bEditFind(id, inp) {                       // + Add product: search like the Create bundle form
+    clearTimeout(bFindT[id]);
+    var pop = document.getElementById("bepop-" + id), q = inp.value.trim();
+    if (!q) { pop.hidden = true; return; }
+    bFindT[id] = setTimeout(async function () {
+      try {
+        var r = await fetch("/bundle/products?q=" + encodeURIComponent(q));
+        var d = await r.json();
+        var have = BE[id].lines.map(function (l) { return l.fi; });
+        pop.textContent = "";
+        (d.items || []).filter(function (p) { return have.indexOf(p.fi) < 0; }).slice(0, 30).forEach(function (p) {
+          var o = document.createElement("div");
+          o.textContent = (p.name || p.sku) + " ";
+          var sm = document.createElement("small");
+          sm.textContent = "(" + (p.sku || "no SKU") + ") · " +
+                           (p.price != null ? "AED " + Number(p.price).toFixed(2) : "no UAE price") +
+                           (p.stock != null ? " · stock " + p.stock : "");
+          o.appendChild(sm);
+          o.onmousedown = function (e) {
+            e.preventDefault();
+            if (BE[id].lines.length >= {{ max_items }}) { alert("A bundle has at most {{ max_items }} products."); return; }
+            BE[id].lines.push({fi: p.fi, sku: p.sku, name: p.name, price: p.price, qty: 1});
+            inp.value = ""; pop.hidden = true; bEditDraw(id);
+            console.log("[BUNDLE-EDIT] #" + id + ": added " + p.sku);
+          };
+          pop.appendChild(o);
+        });
+        if (!pop.children.length) {
+          var n = document.createElement("div"); n.className = "no"; n.textContent = "No product found"; pop.appendChild(n);
+        }
+        pop.hidden = false;
+      } catch (e) {
+        console.log("[BUNDLE-EDIT] search failed: " + e.message);
+      }
+    }, 250);
+  }
+  function bEditHide(id) { var p = document.getElementById("bepop-" + id); if (p) p.hidden = true; }
+  async function bEditSave(id, f) {
+    var m = document.getElementById("beditmsg-" + id), btn = f.querySelector(".save"), st = BE[id];
+    if (st.lines.length < {{ min_items }} || st.lines.length > {{ max_items }}) {
+      m.className = "editmsg err"; m.textContent = "Pick {{ min_items }} to {{ max_items }} products."; return;
+    }
+    btn.disabled = true; btn.textContent = "Saving ... (checks Shopify stock)"; m.className = "editmsg"; m.textContent = "";
+    var tb = f.querySelector(".toshop-box");
+    try {
+      var r = await fetch("/bundle/update", {method: "POST", headers: {"Content-Type": "application/json"},
+                          body: JSON.stringify({id: id,
+                                                items: st.lines.map(function (l) { return {fi: l.fi, qty: l.qty}; }),
+                                                title: f.elements.title.value,
+                                                discount_type: f.elements.discount_type.value,
+                                                discount_value: f.elements.discount_value.value,
+                                                active_until: f.elements.active_until.value,
+                                                to_shopify: tb ? tb.checked : false})});
+      var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
+      if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+      console.log("[BUNDLE-EDIT] #" + id + ": saved" + (d.shopify ? " | shopify: " + JSON.stringify(d.shopify) : ""));
+      if (d.shopify && !d.shopify.ok) {               // saved here, but Shopify did not take it -> say so, no reload
+        m.className = "editmsg err"; m.textContent = "Saved in our database, but NOT in Shopify: " + d.shopify.error;
+        btn.disabled = false; btn.textContent = "Save";
+        return;
+      }
+      location.reload();                              // card shows the new values
+    } catch (e) {
+      m.className = "editmsg err"; m.textContent = "Not saved: " + e.message;
+      console.log("[BUNDLE-EDIT] #" + id + ": ERROR " + e.message);
+      btn.disabled = false; btn.textContent = "Save";
     }
   }
 </script>
@@ -1199,18 +1440,26 @@ def bundle_list():
     for b in rows:                                           # numbers for the template
         for k in ("total_price", "discount_value", "discount_aed", "bundle_price"):
             b[k] = float(b[k] or 0)
+        # 2026-12-07 Edit inside the card (like Item Master): the bundle as saved, read by bEditOpen()
+        b["edit"] = {"title": b["title"], "discount_type": b["discount_type"] or "amount",
+                     "discount_value": b["discount_value"],
+                     "active_until": b["active_until"].isoformat() if b.get("active_until") else "",
+                     "items": [{"fi": it.get("fi"), "sku": it.get("sku"), "name": it.get("name"),
+                                "price": float(it["price"]) if it.get("price") is not None else None,
+                                "qty": int(it.get("qty") or 1)} for it in b["items"] or []]}
     nav_html, nav_css = _nav("bundle-list")
     log(f"[BUNDLE] list: {len(rows)} bundles{f' for {q!r}' if q else ''} "
         f"(from {'sales.bundles - new tables' if new else 'old table bundles'})")
     import shopify_create as sc                              # SECTION 9: store name for the Shopify links
     import item_edit
     return render_template_string(LIST_HTML, nav_html=nav_html, nav_css=nav_css, rows=rows, q=q, admin=is_admin(),
-                                  shop=sc.SHOP, markets=item_edit.PRICE_COLS, labels=item_edit.EDIT_LABELS)
+                                  shop=sc.SHOP, markets=item_edit.PRICE_COLS, labels=item_edit.EDIT_LABELS,
+                                  min_items=MIN_ITEMS, max_items=MAX_ITEMS, max_qty=MAX_QTY)
 
 
 @bundle_bp.post("/bundle/delete")
 def bundle_delete():
-    """Remove button on the Bundles list (admins). Body {"id": 12}. Deletes the row in table bundles (no Shopify)."""
+    """Delete button on the Bundles list (admins). Body {"id": 12}. Deletes the bundle row; one in Shopify -> Draft there."""
     if not is_admin():
         return jsonify({"ok": False, "error": "admins only"}), 403
     try:
@@ -1554,7 +1803,7 @@ def bundle_airtable_load():
 #             selling a bundle lowers the perfumes' stock. Every perfume must already be in Shopify.
 #   when    : 'Create in website' button on each bundle card (Bundles list). Once in Shopify: 'Update in website'
 #             sends it again (e.g. after a perfume's price changed), and Save on the bundle form updates Shopify too.
-#             Remove = the Shopify product is set to Draft (hidden from customers, not deleted).
+#             Delete = the Shopify product is set to Draft (hidden from customers, not deleted).
 # A new bundle is made as Draft and only shown (BUNDLE_STATUS) after the perfumes and ALL prices were set, so
 # customers never see it half made. Active until passed -> Draft at its next Update / Save (no daily job yet).
 # Test site: refused unless SHOPIFY_SHOP is the dev store (same guard as shopify_create.py).
@@ -1717,7 +1966,7 @@ def _shop_ok(sc):
 
 
 def shopify_hide(sid):
-    """Remove button: the bundle's Shopify product -> Draft (hidden, not deleted). None = done, else the error."""
+    """Delete button: the bundle's Shopify product -> Draft (hidden, not deleted). None = done, else the error."""
     import shopify_create as sc
     why = _shop_ok(sc)
     if why:
@@ -1895,11 +2144,12 @@ def shopify_push(bid, user):
         run.finish("success")
         log(f"[BUNDLE-SHOPIFY] #{bid} {b['sku']} -> Shopify product {sid}"
             + (f" | {' | '.join(notes)}" if notes else ""))
-        return {"ok": True, "shopify_id": sid, "note": ". ".join(notes)}
+        return {"ok": True, "shopify_id": sid, "note": ". ".join(notes), "run_id": run.id}
     except Exception as ex:
         run.finish("failed", ex)
         log(f"[BUNDLE-SHOPIFY] #{bid}: " + (f"product {sid}, but a step failed - {ex}" if sid else f"NOT sent - {ex}"))
-        return {"ok": False, "shopify_id": sid, "error": str(ex)[:300] + (f" (Shopify product {sid})" if sid else "")}
+        return {"ok": False, "shopify_id": sid, "error": str(ex)[:300] + (f" (Shopify product {sid})" if sid else ""),
+                "run_id": run.id}
 
 
 @bundle_bp.post("/bundle/shopify")
