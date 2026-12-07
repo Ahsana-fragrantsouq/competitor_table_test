@@ -912,10 +912,8 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       document.getElementById("descbody-" + id).innerHTML = d.description;
       var box = document.getElementById("desc-" + id); box.hidden = false; box.open = true;
       btn.dataset.has = "1"; m.className = "rmmsg ok";
-      m.textContent = "Description created and saved." + (d.note ? "
-" + d.note : "") +
-                      (btn.dataset.in === "1" ? "
-Press 'Update in website' to send it to Shopify." : "");
+      m.textContent = "Description created and saved." + (d.note ? "\n" + d.note : "") +
+                      (btn.dataset.in === "1" ? "\nPress 'Update in website' to send it to Shopify." : "");
       console.log("[BUNDLE] description #" + id + ": " + d.description.length + " characters");
     } catch (e) {
       m.className = "rmmsg err"; m.textContent = "Description not created: " + e.message;
