@@ -1601,7 +1601,7 @@ def shopify_push(bid, user):
     import run_history
     from html import escape
     run = run_history.Run("bundle", f"bundle-{bid}", user)
-    sid, created = None, False
+    sid, created, was_draft = None, False, False
     try:
         with run.step("Read the bundle and its perfumes (our database)", input={"bundle": bid}) as st:
             conn = _hooks["connect"]()
@@ -1696,6 +1696,7 @@ def shopify_push(bid, user):
                 if not r.ok:
                     raise RuntimeError(f"could not read product {sid} ({r.status_code}): {r.text[:150]}")
                 vid = r.json()["product"]["variants"][0]["id"]
+                was_draft = r.json()["product"].get("status") == "draft"
                 upd = {"product": {"id": int(sid), "title": b["title"], "variants": [dict(variant, id=vid)]}}
                 if ended:
                     upd["product"]["status"] = "draft"
@@ -1711,12 +1712,18 @@ def shopify_push(bid, user):
                       input={c: [str(p), str(t)] for c, (p, t) in prices.items()}) as st:
             bad = item_edit._send_prices(sc, f"bundle-{bid}", vid, {c: p for c, (p, _) in prices.items()},
                                          {c: (t if t > p else None) for c, (p, t) in prices.items()})
-            st["output"] = {"errors": bad, "left_out": left_out}
+            # 2026-12-07 dev store test: a market catalog the store does not have (dev store: no 'Asia Price', no
+            # 'Qatar') is only a note - the other markets still get their price. Any other Shopify error = failed.
+            no_cat = [e for e in bad if "not found in Shopify" in e]
+            bad = [e for e in bad if e not in no_cat]
+            st["output"] = {"errors": bad, "no_catalog": no_cat, "left_out": left_out}
             if bad:
                 raise RuntimeError("prices not set: " + "; ".join(bad))
+            left_out += [e.split(": ", 1)[1] for e in no_cat]
 
         notes = []
-        if created and BUNDLE_STATUS == "active" and not ended:
+        # Update: a Draft bundle is shown too (e.g. an earlier Create stopped before this step), unless ended
+        if (created or was_draft) and BUNDLE_STATUS == "active" and not ended:
             with run.step("Show it to customers (status Active)") as st:
                 r = sc.shopify_rest("PUT", f"products/{sid}.json", {"product": {"id": int(sid), "status": "active"}})
                 st["output"] = {"status": r.status_code}
@@ -1726,6 +1733,8 @@ def shopify_push(bid, user):
             notes.append("Active until has passed, so it is Draft (hidden) in Shopify")
         if left_out:
             notes.append("No bundle price set for: " + "; ".join(left_out))
+        if was_draft and not ended and BUNDLE_STATUS == "active":
+            notes.append("It was Draft in Shopify - now Active (customers see it)")
         run.finish("success")
         log(f"[BUNDLE-SHOPIFY] #{bid} {b['sku']} -> Shopify product {sid}"
             + (f" | {' | '.join(notes)}" if notes else ""))
