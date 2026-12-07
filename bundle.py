@@ -7,7 +7,9 @@ User: menu "Bundle" after Item Master with "Create bundle form"; then the form:
   3. Bundle discount - an AMOUNT (AED) or a %
   4. Auto SKU - the product SKUs joined together, e.g. AFN1057ARFM1002 (user: "for now ... can change later")
   5. Add - ONLY when EVERY product has enough stock in SHOPIFY (live check at Add; out of stock -> not added)
-  Saved in OUR database (table `bundles`), shown in the list "Bundles" like Item Master (user's choice) - NOT in Shopify.
+  Saved in OUR database (table `bundles`), shown in the list "Bundles" like Item Master (user's choice).
+  Since 2026-12-07 (SECTION 9) a bundle can ALSO be sent to Shopify ('Create in website' on its card) as a Shopify
+  native bundle, with its own price in all 5 markets (UAE, Asia, Kuwait, America, Qatar).
   Price = sum of each product's UAE price x quantity (user's choice: UAE price), minus the discount.
 
 Menu Bundle ▾ -> Bundles (/bundle) | Create bundle form (/bundle/new). Creating = admins only; everyone logged in sees the list.
@@ -23,6 +25,8 @@ Where things are (change them here):
   SECTION 6  pages           -> FORM_HTML (/bundle/new, /bundle/edit/<id>), LIST_HTML (/bundle)
   SECTION 7  hooks           -> init(): database connection from app.py
   SECTION 8  Airtable import -> 'Load bundles from Airtable' button (Bundle offers table): preview + load
+  SECTION 9  Shopify         -> 'Create / Update in website' (POST /bundle/shopify): shopify_push(), market_prices(),
+                                _set_components() (native bundle), shopify_hide() (Remove -> Draft)
 """
 
 import json
@@ -78,6 +82,7 @@ ALTER TABLE bundles ADD COLUMN IF NOT EXISTS active_until DATE;
 ALTER TABLE bundles ADD COLUMN IF NOT EXISTS airtable_id TEXT;      -- Airtable import (2026-11-18): Bundle offers rec id
 ALTER TABLE bundles ADD COLUMN IF NOT EXISTS description TEXT;      -- Airtable 'Description' (HTML), kept for later
 CREATE UNIQUE INDEX IF NOT EXISTS bundles_airtable_id ON bundles (airtable_id) WHERE airtable_id IS NOT NULL;     -- listing period (2026-11-13): last day; NULL = no end
+ALTER TABLE bundles ADD COLUMN IF NOT EXISTS shopify_id TEXT;       -- SECTION 9 (2026-12-07): the bundle's Shopify product
 """
 
 
@@ -234,7 +239,8 @@ def audit_view(conn, bid):
                 "products": ", ".join(f"{it.get('qty') or 1} x {it.get('sku') or it.get('fi')}" for it in b["items"] or []),
                 "discount": f"{float(b['discount_value'] or 0):g}{' %' if b['discount_type'] == 'percent' else ' AED'}",
                 "bundle_price": float(b["bundle_price"] or 0),
-                "active_until": b["active_until"].isoformat() if b.get("active_until") else None}
+                "active_until": b["active_until"].isoformat() if b.get("active_until") else None,
+                "shopify_id": str(b["shopify_id"]) if b.get("shopify_id") else None}     # SECTION 9
     finally:
         cur.close()
 
@@ -336,7 +342,15 @@ def bundle_update():
         bid = int((request.get_json(silent=True) or {}).get("id"))
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "no bundle given"}), 400
-    return _save_bundle(bid)
+    resp = _save_bundle(bid)
+    # SECTION 9 (2026-12-07): a bundle already in Shopify -> its title, perfumes and prices are updated there too
+    if isinstance(resp, tuple) or not (resp.get_json() or {}).get("ok"):
+        return resp                                          # not saved -> nothing for Shopify
+    d = resp.get_json()
+    sid = _bundle_sid(bid)
+    if sid:
+        d["shopify"] = shopify_push(bid, g.get("user"))
+    return jsonify(d)
 
 
 def _save_bundle(bid):
@@ -757,6 +771,11 @@ FORM_HTML = PAGE_HEAD.replace("@@TITLE@@", "Create bundle") + r"""
       var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
       if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
       m.className = "msg ok"; m.textContent = (EDIT ? "Saved: " : "Bundle added: ") + d.title + " (SKU " + d.sku + ", " + aed(d.bundle_price) + "). ";
+      if (d.shopify) {                                // SECTION 9: bundle already in Shopify -> updated there too
+        m.textContent += d.shopify.ok ? "Shopify updated" + (d.shopify.note ? " (" + d.shopify.note + ")" : "") + ". "
+                                      : "Saved here, but Shopify NOT updated: " + d.shopify.error + ". ";
+        if (!d.shopify.ok) m.className = "msg err";
+      }
       var a = el("a", "", "See all bundles"); a.href = "/bundle"; a.style.color = "var(--gold)"; m.appendChild(a);
       console.log("[BUNDLE] " + (EDIT ? "saved" : "added") + " #" + d.id + " " + d.sku);
       if (EDIT) btn.disabled = false;                 // Edit: can save again
@@ -833,8 +852,11 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
   <div class="foot">
     <p class="muted" style="font-size:13px;margin:0">Added by {{ b.created_by or '-' }} on {{ b.created_at.strftime('%d %b %Y, %H:%M') }}{% if b.updated_at %} · changed by {{ b.updated_by or '-' }} on {{ b.updated_at.strftime('%d %b %Y, %H:%M') }}{% endif %}</p>
     {# Edit (admins) -> /bundle/edit/<id> = the form filled in; Remove: confirm box -> POST /bundle/delete -> card disappears #}
-    {% if admin %}<span><a class="ed" href="/bundle/edit/{{ b.id }}">Edit</a><button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" onclick="removeBundle(this)">Remove</button></span>{% endif %}
+    {# SECTION 9: Create in website (not in Shopify yet) / Update in website (already there) #}
+    {% if admin %}<span><button type="button" class="ed" style="background:none;cursor:pointer" data-id="{{ b.id }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="toShopify(this)">{{ 'Update in website' if b.shopify_id else 'Create in website' }}</button><a class="ed" href="/bundle/edit/{{ b.id }}">Edit</a><button type="button" class="rm" data-id="{{ b.id }}" data-title="{{ b.title }}" data-in="{{ 1 if b.shopify_id else 0 }}" onclick="removeBundle(this)">Remove</button></span>{% endif %}
   </div>
+  {% if b.shopify_id %}<p class="muted" style="font-size:13px;margin:6px 0 0">In Shopify: <a style="color:var(--gold)" target="_blank" href="https://{{ shop }}/admin/products/{{ b.shopify_id }}">product {{ b.shopify_id }}</a>{% if admin %} · <a style="color:var(--gold)" target="_blank" href="/item-master/history?fi=bundle-{{ b.id }}">Run history</a>{% endif %}</p>{% endif %}
+  <div class="rmmsg" id="shmsg-{{ b.id }}" style="white-space:pre-line"></div>
   <div class="rmmsg err" id="rmmsg-{{ b.id }}"></div>
 </div>
 {% else %}
@@ -864,16 +886,42 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
       btn.disabled = false; btn.textContent = "Load bundles from Airtable";
     }
   }
-  // ---- Remove a bundle (admins): our database only (bundles are not in Shopify) ----
+  // ---- Create / Update in website (admins, bundle.py SECTION 9): the bundle as a Shopify native bundle ----
+  async function toShopify(btn) {
+    var id = btn.dataset.id, upd = btn.dataset.in === "1", m = document.getElementById("shmsg-" + id), was = btn.textContent;
+    if (!confirm((upd ? "Update this bundle in Shopify ({{ shop }})?\n\nTitle, perfumes and the 5 market prices are sent again."
+                      : "Create this bundle in Shopify ({{ shop }})?\n\nIt becomes a product linked to its perfumes: its stock " +
+                        "follows theirs, and selling it lowers their stock. Prices are set in all 5 markets."))) return;
+    btn.disabled = true; btn.textContent = upd ? "Updating ..." : "Creating ..."; m.className = "rmmsg"; m.textContent = "";
+    try {
+      var r = await fetch("/bundle/shopify", {method: "POST", headers: {"Content-Type": "application/json"},
+                                              body: JSON.stringify({id: parseInt(id, 10)})});
+      var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
+      if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+      m.className = "rmmsg ok";
+      m.textContent = (upd ? "Updated" : "Created") + " in Shopify (product " + d.shopify_id + ")." + (d.note ? "\n" + d.note : "");
+      btn.textContent = "Update in website"; btn.dataset.in = "1";
+      var rm = document.querySelector('.rm[data-id="' + id + '"]'); if (rm) rm.dataset.in = "1";
+      console.log("[BUNDLE] Shopify #" + id + ": " + JSON.stringify(d));
+    } catch (e) {
+      m.className = "rmmsg err"; m.textContent = "Shopify: " + e.message; btn.textContent = was;
+      console.log("[BUNDLE] Shopify #" + id + " failed: " + e.message);
+    }
+    btn.disabled = false;
+  }
+  // ---- Remove a bundle (admins): from our list; one in Shopify is set to Draft there (hidden, not deleted) ----
   async function removeBundle(btn) {
     var id = btn.dataset.id, msg = document.getElementById("rmmsg-" + id);
-    if (!confirm("Remove this bundle?\n\n" + btn.dataset.title + "\n\nIt is deleted from our list (nothing changes in Shopify).")) return;
+    if (!confirm("Remove this bundle?\n\n" + btn.dataset.title + "\n\nIt is deleted from our list" +
+                 (btn.dataset.in === "1" ? " and set to Draft (hidden) in Shopify." : " (it is not in Shopify)."))) return;
     btn.disabled = true; btn.textContent = "Removing ...";
     try {
       var r = await fetch("/bundle/delete", {method: "POST", headers: {"Content-Type": "application/json"},
                                              body: JSON.stringify({id: parseInt(id, 10)})});
       var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
       if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
+      if (d.shopify_error) alert("Removed from our list, but NOT set to Draft in Shopify: " + d.shopify_error +
+                                 "\nHide it in Shopify by hand (product " + d.shopify_id + ").");
       document.getElementById("bundle-" + id).remove();
       var c = document.getElementById("bcount"), n = document.querySelectorAll(".bcard").length;
       if (c) c.textContent = n + " bundle" + (n === 1 ? "" : "s") + ".";
@@ -1027,7 +1075,9 @@ def bundle_list():
     nav_html, nav_css = _nav("bundle-list")
     log(f"[BUNDLE] list: {len(rows)} bundles{f' for {q!r}' if q else ''} "
         f"(from {'sales.bundles - new tables' if new else 'old table bundles'})")
-    return render_template_string(LIST_HTML, nav_html=nav_html, nav_css=nav_css, rows=rows, q=q, admin=is_admin())
+    import shopify_create as sc                              # SECTION 9: store name for the Shopify links
+    return render_template_string(LIST_HTML, nav_html=nav_html, nav_css=nav_css, rows=rows, q=q, admin=is_admin(),
+                                  shop=sc.SHOP)
 
 
 @bundle_bp.post("/bundle/delete")
@@ -1059,6 +1109,11 @@ def bundle_delete():
     if not row:
         return jsonify({"ok": False, "error": "bundle not found (already removed?)"}), 404
     log(f"[BUNDLE] {g.get('user')} removed #{bid} '{row[0]}' SKU {row[1]}")
+    # SECTION 9 (2026-12-07): a bundle in Shopify is set to Draft there (hidden from customers, not deleted)
+    sid = (before or {}).get("shopify_id")
+    if sid:
+        err = shopify_hide(sid)
+        return jsonify({"ok": True, "id": bid, "shopify_id": sid, "shopify_error": err})
     return jsonify({"ok": True, "id": bid})
 
 
@@ -1355,3 +1410,314 @@ def bundle_airtable_load():
         f"{len(skipped)} skipped {skipped[:5]}, {len(warnings)} warnings {warnings[:5]}")
     return jsonify({"ok": True, "read": len(recs), "added": added, "updated": updated, "skipped": skipped,
                     "warnings": warnings})
+
+
+# ============================================================ SECTION 9: Shopify (2026-12-07)
+# User: "in item master, we can edit or update uae price, kuwait price etc like that how can i update kuwait price
+# in bundle" -> "do option 3 in test site first" (option 3 = a bundle becomes a real Shopify product, with its own
+# price in every market). User's choices (2026-12-07):
+#   prices  : AUTOMATIC per market (UAE, Asia, Kuwait, America, Qatar) = each perfume's price in that market x qty,
+#             minus the SAME discount %. An AED amount discount counts as the same % of the UAE total
+#             (AED 50 off AED 500 = 10 % off in every market). A market where a perfume has no price is left out
+#             (the answer says which one) - Shopify then shows its own converted price there.
+#   compare : the crossed-out "was" price = the perfumes' total before the discount, per market
+#   stock   : Shopify NATIVE bundle ("variant fixed bundle", productVariantRelationshipBulkUpdate): the bundle's
+#             variant is linked to its perfumes' variants -> Shopify works out the bundle stock from theirs, and
+#             selling a bundle lowers the perfumes' stock. Every perfume must already be in Shopify.
+#   when    : 'Create in website' button on each bundle card (Bundles list). Once in Shopify: 'Update in website'
+#             sends it again (e.g. after a perfume's price changed), and Save on the bundle form updates Shopify too.
+#             Remove = the Shopify product is set to Draft (hidden from customers, not deleted).
+# A new bundle is made as Draft and only shown (BUNDLE_STATUS) after the perfumes and ALL prices were set, so
+# customers never see it half made. Active until passed -> Draft at its next Update / Save (no daily job yet).
+# Test site: refused unless SHOPIFY_SHOP is the dev store (same guard as shopify_create.py).
+# Every click is saved in the Run history: /item-master/history?fi=bundle-<id>  ("Run history" link on the card).
+BUNDLE_PRODUCT_TYPE = "Bundle"         # Shopify product type + tag of every bundle
+BUNDLE_VENDOR = "Fragrant Souq"        # vendor when the perfumes are of different brands
+BUNDLE_STATUS = "active"               # after a successful Create: "active" (customers see it) or "draft"
+MAX_IMAGES = 5                         # the first picture of each perfume
+
+REL_READ = """query($id: ID!) { productVariant(id: $id) { id requiresComponents
+  productVariantComponents(first: 30) { nodes { quantity productVariant { id sku } } } } }"""
+REL_SET = """mutation($input: [ProductVariantRelationshipUpdateInput!]!) {
+  productVariantRelationshipBulkUpdate(input: $input) {
+    parentProductVariants { id requiresComponents productVariantComponents(first: 30) { nodes { quantity productVariant { id sku } } } }
+    userErrors { code field message } } }"""
+
+
+def _load_bundle(cur, bid):
+    """One bundle (new or old table) with its items, prices worked out, shopify_id. None = not found."""
+    if use_new(cur):
+        return (new_load(cur, bid=bid) or [None])[0]
+    cur.execute("SELECT * FROM bundles WHERE id = %s", (bid,))
+    b = cur.fetchone()
+    if not b:
+        return None
+    b = dict(b)
+    if isinstance(b["items"], str):
+        b["items"] = json.loads(b["items"] or "[]")
+    return b
+
+
+def _bundle_sid(bid):
+    """Shopify product id of bundle bid, or None (not in Shopify)."""
+    conn = _hooks["connect"]()
+    try:
+        return (audit_view(conn, bid) or {}).get("shopify_id")
+    finally:
+        conn.close()
+
+
+def _positive(v):
+    try:
+        return v is not None and float(v) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def market_prices(cur, b):
+    """-> ({price column: (bundle price, perfumes' total)}, [markets left out + why]).
+    UAE = the bundle price shown on our page; other markets = their perfume prices x qty minus the same discount %."""
+    import item_edit
+    items = b["items"] or []
+    others = [c for c in item_edit.PRICE_COLS if c != "uae_price"]
+    cur.execute(f"SELECT fi_record_id AS fi, {', '.join(others)} FROM item_master WHERE fi_record_id = ANY(%s)",
+                ([it["fi"] for it in items],))
+    have = {r["fi"]: r for r in cur.fetchall()}
+    total_uae, disc_uae = money(b["total_price"] or 0), money(b["discount_aed"] or 0)
+    if b["discount_type"] == "percent":
+        rate = money(b["discount_value"] or 0) / 100
+    else:                                                    # AED amount -> the same % of the UAE total
+        rate = disc_uae / total_uae if total_uae else Decimal(0)
+    out, left_out = {"uae_price": (total_uae - disc_uae, total_uae)}, []
+    for col in others:
+        lacking = [it.get("sku") or it["fi"] for it in items if not _positive((have.get(it["fi"]) or {}).get(col))]
+        if lacking:
+            left_out.append(f"{item_edit.MARKET_NAMES[col]} (no {col.replace('_', ' ')} for {', '.join(lacking)})")
+            continue
+        total = sum(money(have[it["fi"]][col]) * int(it.get("qty") or 1) for it in items)
+        out[col] = (total - money(total * rate), total)
+    return out, left_out
+
+
+def _set_components(sc, vid, comps):
+    """Link the perfumes to the bundle's variant vid. comps = {perfume variant gid: qty}. Only the differences
+    are sent (added / quantity changed / removed). Raises RuntimeError when Shopify refuses."""
+    gid = f"gid://shopify/ProductVariant/{vid}"
+    res = sc.shopify_graphql(REL_READ, {"id": gid})
+    if res.get("errors"):
+        raise RuntimeError(f"could not read the bundle's perfumes in Shopify: {res['errors']}")
+    node = (res.get("data") or {}).get("productVariant") or {}
+    now = {n["productVariant"]["id"]: n["quantity"]
+           for n in (node.get("productVariantComponents") or {}).get("nodes") or []}
+    inp = {"parentProductVariantId": gid}
+    create = [{"id": v, "quantity": q} for v, q in comps.items() if v not in now]
+    update = [{"id": v, "quantity": q} for v, q in comps.items() if v in now and now[v] != q]
+    remove = [v for v in now if v not in comps]
+    if create:
+        inp["productVariantRelationshipsToCreate"] = create
+    if update:
+        inp["productVariantRelationshipsToUpdate"] = update
+    if remove:
+        inp["productVariantRelationshipsToRemove"] = remove
+    if len(inp) == 1:
+        return {"unchanged": now}
+    res = sc.shopify_graphql(REL_SET, {"input": [inp]})
+    data = (res.get("data") or {}).get("productVariantRelationshipBulkUpdate") or {}
+    errs = data.get("userErrors") or res.get("errors")
+    if errs:
+        raise RuntimeError(f"perfumes not linked to the bundle: {errs}")
+    parent = (data.get("parentProductVariants") or [{}])[0]
+    if not parent.get("requiresComponents"):
+        raise RuntimeError("Shopify did not mark the product as a bundle (requiresComponents is false)")
+    return {"added": create, "quantity_changed": update, "removed": remove,
+            "now": [(n["productVariant"].get("sku"), n["quantity"])
+                    for n in (parent.get("productVariantComponents") or {}).get("nodes") or []]}
+
+
+def _save_sid(bid, sid):
+    """Shopify product id -> sales.bundles.shopify_id (or the old table) + Change history."""
+    import audit
+    conn = _hooks["connect"]()
+    try:
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        before = audit_view(conn, bid)
+        cur.execute(f"UPDATE {'sales.bundles' if use_new(cur) else 'bundles'} SET shopify_id = %s WHERE id = %s",
+                    (str(sid), bid))
+        n = cur.rowcount
+        audit.write(cur, "bundles", bid, before, audit_view(conn, bid))
+        conn.commit()
+        return n
+    finally:
+        conn.close()
+
+
+def _shop_ok(sc):
+    """None = we may talk to this Shopify store, else why not."""
+    if not (sc.SHOP and sc.TOKEN):
+        return "SHOPIFY_SHOP / SHOPIFY_API_TOKEN are not set in Render -> Environment"
+    if sc.TEST_SITE and "dev" not in sc.SHOP.lower():           # test site: never the LIVE store
+        return f"TEST SITE: SHOPIFY_SHOP is '{sc.SHOP}', not the dev store - nothing was sent"
+    return None
+
+
+def shopify_hide(sid):
+    """Remove button: the bundle's Shopify product -> Draft (hidden, not deleted). None = done, else the error."""
+    import shopify_create as sc
+    why = _shop_ok(sc)
+    if why:
+        return why
+    try:
+        r = sc.shopify_rest("PUT", f"products/{sid}.json", {"product": {"id": int(sid), "status": "draft"}})
+    except Exception as ex:
+        return str(ex)[:200]
+    log(f"[BUNDLE-SHOPIFY] product {sid} set to Draft: HTTP {r.status_code}")
+    return None if r.ok else f"HTTP {r.status_code}: {r.text[:150]}"
+
+
+def shopify_push(bid, user):
+    """Create bundle bid in Shopify (no Shopify id yet) or update it there (title, SKU, perfumes, 5 market prices).
+    -> {"ok": True, "shopify_id", "note"} or {"ok": False, "error", "shopify_id"}."""
+    import shopify_create as sc
+    import item_edit
+    import run_history
+    from html import escape
+    run = run_history.Run("bundle", f"bundle-{bid}", user)
+    sid, created = None, False
+    try:
+        with run.step("Read the bundle and its perfumes (our database)", input={"bundle": bid}) as st:
+            conn = _hooks["connect"]()
+            try:
+                cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+                b = _load_bundle(cur, bid)
+                if not b:
+                    raise RuntimeError("bundle not found (removed?)")
+                prods = {r["fi"]: r for r in product_rows(cur, " WHERE im.fi_record_id = ANY(%s)",
+                                                          [[it["fi"] for it in b["items"]]], limit=MAX_ITEMS + 1)}
+                prices, left_out = market_prices(cur, b)
+                conn.commit()
+            finally:
+                conn.close()
+            run.product = b["title"]
+            sid = str(b.get("shopify_id") or "").strip() or None
+            st["output"] = {"title": b["title"], "sku": b["sku"], "shopify_id": sid,
+                            "perfumes": [f"{it.get('qty')} x {it.get('sku')}" for it in b["items"]],
+                            "prices": {c: [str(p), str(t)] for c, (p, t) in prices.items()}, "left_out": left_out}
+
+        with run.step("Check: Shopify settings, perfumes, price") as st:
+            why = _shop_ok(sc)
+            if why:
+                raise RuntimeError(why)
+            gone = [it.get("name") or it["fi"] for it in b["items"] if it["fi"] not in prods]
+            if gone:
+                raise RuntimeError("deleted in Item Master: " + ", ".join(gone))
+            if prices["uae_price"][0] <= 0:
+                raise RuntimeError("the bundle price is 0")
+            st["output"] = {"shop": sc.SHOP, "action": "update" if sid else "create"}
+
+        with run.step("Find the perfumes in Shopify") as st:
+            comps, missing = {}, []
+            for it in b["items"]:
+                p = prods[it["fi"]]
+                found = item_edit._find_in_shopify(sc, p["sku"].upper(), p["shopify_id"]) if p["sku"] else None
+                if not found:
+                    missing.append(f"{p['name']} ({p['sku'] or 'no SKU'})")
+                    continue
+                comps[f"gid://shopify/ProductVariant/{found[1]}"] = int(it.get("qty") or 1)
+            st["output"] = {"found": comps, "missing": missing}
+            if missing:
+                raise RuntimeError("not in Shopify - create these perfumes on the website first: " + "; ".join(missing))
+
+        ended = bool(b.get("active_until") and today_ae() > b["active_until"])
+        price, compare = prices["uae_price"]
+        variant = {"sku": b["sku"], "price": str(price), "compare_at_price": str(compare) if compare > price else None}
+        if not sid:
+            with run.step("Check the bundle SKU is not in Shopify yet", input={"sku": b["sku"]}) as st:
+                twin = item_edit._find_in_shopify(sc, b["sku"].upper(), None)
+                st["output"] = {"found": list(twin[:2]) if twin else None}
+                if twin:
+                    raise RuntimeError(f"SKU {b['sku']} is already in Shopify (product {twin[0]}) - nothing created")
+            brands = {(prods[it["fi"]].get("brand") or "").strip() for it in b["items"]}
+            images = []
+            for it in b["items"]:
+                u = prods[it["fi"]].get("image")
+                if u and u not in images:
+                    images.append(u)
+            desc = b.get("description") or ("<p>This bundle contains:</p><ul>" + "".join(
+                f"<li>{int(it.get('qty') or 1)} x {escape(prods[it['fi']]['name'] or '')}</li>" for it in b["items"])
+                + "</ul>")
+            body_ = {"product": {"title": b["title"], "body_html": desc,
+                                 "vendor": brands.pop() if len(brands) == 1 and "" not in brands else BUNDLE_VENDOR,
+                                 "product_type": BUNDLE_PRODUCT_TYPE, "tags": BUNDLE_PRODUCT_TYPE,
+                                 "status": "draft",          # shown only at the end, when everything is set
+                                 "category": sc.SHOPIFY_CATEGORY, "variants": [variant],
+                                 "images": [{"src": u} for u in images[:MAX_IMAGES]]}}
+            with run.step("Create the product in Shopify (Draft)", input=body_) as st:
+                r = sc.shopify_rest("POST", "products.json", body_)
+                if r.status_code != 201:
+                    st["output"] = {"status": r.status_code, "answer": r.text[:2000]}
+                    raise RuntimeError(f"Shopify did not create the product ({r.status_code}): {r.text[:200]}")
+                product = r.json().get("product") or {}
+                sid, vid, created = str(product["id"]), product["variants"][0]["id"], True
+                st["output"] = {"shopify_id": sid, "variant_id": vid, "images": len(product.get("images") or [])}
+            with run.step("Save the Shopify ID in our database", input={"shopify_id": sid}) as st:
+                st["output"] = {"rows_updated": _save_sid(bid, sid)}    # right away: never a 2nd product
+        else:
+            with run.step("Update the product in Shopify (title, SKU, UAE price)", input={"shopify_id": sid}) as st:
+                r = sc.shopify_rest("GET", f"products/{sid}.json?fields=id,status,variants")
+                if r.status_code == 404:
+                    raise RuntimeError(f"product {sid} is no longer in Shopify (deleted there?)")
+                if not r.ok:
+                    raise RuntimeError(f"could not read product {sid} ({r.status_code}): {r.text[:150]}")
+                vid = r.json()["product"]["variants"][0]["id"]
+                upd = {"product": {"id": int(sid), "title": b["title"], "variants": [dict(variant, id=vid)]}}
+                if ended:
+                    upd["product"]["status"] = "draft"
+                r = sc.shopify_rest("PUT", f"products/{sid}.json", upd)
+                st["output"] = {"status": r.status_code, "sent": upd}
+                if not r.ok:
+                    raise RuntimeError(f"product not updated ({r.status_code}): {r.text[:200]}")
+
+        with run.step("Link the perfumes to the bundle (Shopify native bundle)", input={"perfumes": comps}) as st:
+            st["output"] = _set_components(sc, vid, comps)
+
+        with run.step("Set the market prices + crossed-out prices",
+                      input={c: [str(p), str(t)] for c, (p, t) in prices.items()}) as st:
+            bad = item_edit._send_prices(sc, f"bundle-{bid}", vid, {c: p for c, (p, _) in prices.items()},
+                                         {c: (t if t > p else None) for c, (p, t) in prices.items()})
+            st["output"] = {"errors": bad, "left_out": left_out}
+            if bad:
+                raise RuntimeError("prices not set: " + "; ".join(bad))
+
+        notes = []
+        if created and BUNDLE_STATUS == "active" and not ended:
+            with run.step("Show it to customers (status Active)") as st:
+                r = sc.shopify_rest("PUT", f"products/{sid}.json", {"product": {"id": int(sid), "status": "active"}})
+                st["output"] = {"status": r.status_code}
+                if not r.ok:
+                    raise RuntimeError(f"made, but still Draft ({r.status_code}): {r.text[:150]}")
+        if ended:
+            notes.append("Active until has passed, so it is Draft (hidden) in Shopify")
+        if left_out:
+            notes.append("No bundle price set for: " + "; ".join(left_out))
+        run.finish("success")
+        log(f"[BUNDLE-SHOPIFY] #{bid} {b['sku']} -> Shopify product {sid}"
+            + (f" | {' | '.join(notes)}" if notes else ""))
+        return {"ok": True, "shopify_id": sid, "note": ". ".join(notes)}
+    except Exception as ex:
+        run.finish("failed", ex)
+        log(f"[BUNDLE-SHOPIFY] #{bid}: " + (f"product {sid}, but a step failed - {ex}" if sid else f"NOT sent - {ex}"))
+        return {"ok": False, "shopify_id": sid, "error": str(ex)[:300] + (f" (Shopify product {sid})" if sid else "")}
+
+
+@bundle_bp.post("/bundle/shopify")
+def bundle_shopify():
+    """'Create in website' / 'Update in website' on a bundle card (admins). Body {"id": 12}."""
+    if not is_admin():
+        return jsonify({"ok": False, "error": "admins only"}), 403
+    try:
+        bid = int((request.get_json(silent=True) or {}).get("id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "no bundle given"}), 400
+    log(f"[BUNDLE-SHOPIFY] {g.get('user')} -> bundle #{bid} to Shopify")
+    res = shopify_push(bid, g.get("user"))
+    return jsonify(res), (200 if res["ok"] else 502)
