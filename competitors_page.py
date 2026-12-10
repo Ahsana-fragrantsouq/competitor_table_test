@@ -342,6 +342,9 @@ NAV_HTML = """
     </div>
   </details>
   {% endif %}
+  {# PHOTO EXTRACTOR (2026-12-10, user: "in the marked area i want 'photo extractor' as new option"): the extractor
+     pages (extractor.py). /extractor/ opens the computer page; phones go to the camera app /extractor/m/ by themselves #}
+  <a href="/extractor/" class="{{ 'on' if active == 'extractor' else '' }}">Photo extractor</a>
 </nav>
 <script>
   // Menu logs: open the browser console (F12 -> Console) to see them
