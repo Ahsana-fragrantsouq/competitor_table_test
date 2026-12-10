@@ -272,11 +272,13 @@ SOURCE_BY_KEY = {s["key"]: s for s in SOURCES}
 # Menu look = NAV_CSS / NAV_HTML. New Settings page = one line in SETTINGS_OPTIONS + one block in SECTION 8.
 # (menu bar like fragrantsouq.com)
 # Competitor table | Competitors ▾ (every shop's own table) | Settings ▾ | Item Master ▾ (list / Create a new item / Run history)
+# TEST SITE (2026-12-10, user: "make photo extractor in same line"): a little less space between
+# the menu items (gap 6px -> 2px, side padding 12px -> 10px) so all 7 items fit on one line.
 NAV_CSS = """
- .menu{display:flex;gap:6px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);
+ .menu{display:flex;gap:2px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);
        margin:0 0 6px;padding:0 0 10px}
  .menu > a,.menu summary{color:var(--text);text-decoration:none;font-weight:600;font-size:17px;
-       padding:9px 12px;border-radius:10px;cursor:pointer;list-style:none;white-space:nowrap}
+       padding:9px 10px;border-radius:10px;cursor:pointer;list-style:none;white-space:nowrap}
  .menu summary::-webkit-details-marker{display:none}
  .menu > a:hover,.menu summary:hover{background:var(--card)}
  .menu .on{color:#f2d675;box-shadow:inset 0 -2px 0 #f2d675;border-radius:10px 10px 0 0}
