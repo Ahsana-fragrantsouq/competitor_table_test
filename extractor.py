@@ -92,6 +92,21 @@ def is_admin():
     return g.get("role") == "admin"
 
 
+@extractor_bp.before_request
+def admins_only_everywhere():
+    """TEST SITE (2026-12-11, user: "perfume extractor visible only for admins"): every extractor page and
+    button is for admins only. The login check (auth.py) runs first; the phone-app files (OPEN_PATHS) stay open
+    because the phone fetches them without the login cookie."""
+    if request.path in OPEN_PATHS or is_admin():
+        return None
+    log(f"[EXTRACTOR] Refused: {g.get('user')} is not an admin ({request.path})")
+    if request.method == "GET" and "/api/" not in request.path and "/admin/" not in request.path:
+        return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
+                "<body style='font-family:system-ui,sans-serif;padding:30px'><h2>Photo extractor</h2>"
+                "<p>Only admins can use the photo extractor.</p><p><a href='/'>Back</a></p></body>", 403)
+    return jsonify({"error": "Only admins can use the photo extractor."}), 403
+
+
 def admin_only(view):
     @wraps(view)
     def wrapped(*a, **k):
