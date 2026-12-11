@@ -28,7 +28,7 @@ import unicodedata
 
 from flask import Blueprint, request, jsonify, g
 
-from auth import is_admin
+from auth import can            # role management (2026-12-11): was "admins only"; each button checks its permission
 
 
 brand_sku_bp = Blueprint("brand_sku", __name__)
@@ -247,9 +247,9 @@ def create_brand(conn, name, prefix, user):
 @brand_sku_bp.post("/brand-sku/create")
 def brand_sku_create():
     """Item Master -> Brands -> Create new (admins). Body: {brand, sku_prefix} (empty prefix = first 3 letters of the name)."""
-    if not is_admin():
+    if not can("items.edit"):
         log(f"[BRAND-SKU] Create refused: {g.get('user')} is not an admin")
-        return jsonify({"ok": False, "error": "admins only"}), 403
+        return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
     conn = _hooks["connect"]()
     try:

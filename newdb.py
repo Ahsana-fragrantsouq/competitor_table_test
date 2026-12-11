@@ -52,6 +52,9 @@ Links (open in the browser, ?secret=RUN_SECRET):
                                   read) -> extractor.batches / items / corrections, then undone. Photos the old app
                                   never kept a link of are looked up in Cloudinary (needs the CLOUDINARY_* settings).
   /newdb-extractor/run?secret=...   same, SAVED (once only). The extractor pages are /extractor/... (extractor.py).
+  /newdb-users/test?secret=...      role management: logins app_users -> ops.users, role ticks (User = same as before),
+                                    app_users renamed app_users_old - then undone (nothing saved)
+  /newdb-users/run?secret=...       same, SAVED (once only). Then Settings -> Role management works (roles.py).
   /newdb-sync/run?secret=...   copies the shop-list rows changed since the last check, now. The website also does
                                this by itself every 15 minutes (SECTION 3d; Render env NEWDB_SYNC=off stops it).
 
@@ -2125,6 +2128,59 @@ def copy_extractor(cur, report):
     log(f"[NEWDB-EXTRACTOR] {b} photos, {i} items ({s} saved), {c} corrections, {shops} physical shops")
 
 
+# ============================================================ SECTION 3k: role management - logins -> ops.users
+# (2026-12-11, user: "add role management in test site"; chosen: "Move to design table" + User role "Same as today")
+# 1. every login of app_users -> ops.users (same username, password, active / locked state; main admin = Main admin,
+#    admin = Admin, user = User). Logins only in ops.users from an old copy are disabled (they were not in use).
+# 2. role ticks: Main admin + Admin = everything, User = what users could do before (see competitor table +
+#    Update price), Viewer = as the design (read only). Changed later on Settings -> Role management (roles.py).
+# 3. app_users is renamed app_users_old (backup) -> from now on the login page and User management use ops.users
+#    (auth.py logins_moved()). Refused when that was done already.
+def move_logins(cur, report):
+    import auth
+    if not exists(cur, "public.app_users"):
+        raise RuntimeError("logins were moved already (app_users is gone) - nothing to do")
+    if exists(cur, "public.app_users_old"):
+        raise RuntimeError("app_users_old already exists - remove or rename it first")
+    for t in ("ops.users", "ops.roles", "ops.permissions", "ops.role_permissions"):
+        if not exists(cur, t):
+            raise RuntimeError(f"{t} is missing - run /newdb/run (steps 1 + 2) first")
+    copy_users(cur, report)                                   # SECTION 3: same copy as step 2, fresh
+    cur.execute("""UPDATE ops.users SET active = FALSE
+                    WHERE active AND username NOT IN (SELECT lower(username) FROM public.app_users)
+                RETURNING username""")
+    report["users_only_in_old_copy_disabled"] = [r[0] for r in cur.fetchall()]
+    cur.execute("SELECT code FROM ops.permissions")
+    have = {r[0] for r in cur.fetchall()}
+    missing = [c for c in auth.ALL_PERMISSIONS if c not in have]
+    if missing:
+        raise RuntimeError(f"ops.permissions is missing {missing} - run /newdb/run first")
+    ticks = {"main_admin": sorted(have), "admin": sorted(have), "user": sorted(auth.USER_TODAY)}
+    for role, perms in ticks.items():
+        cur.execute("DELETE FROM ops.role_permissions WHERE role_code = %s", (role,))
+        psycopg2.extras.execute_values(cur, "INSERT INTO ops.role_permissions (role_code, permission_code) VALUES %s",
+                                       [(role, p) for p in perms])
+    cur.execute("""SELECT r.code, ARRAY(SELECT permission_code FROM ops.role_permissions p WHERE p.role_code = r.code
+                                        ORDER BY 1) FROM ops.roles r ORDER BY 1""")
+    report["role_ticks"] = {c: list(p) for c, p in cur.fetchall()}
+    # check: every old login is in ops.users with the same password, active state and role
+    cur.execute("""SELECT o.username, o.role, o.active, u.role_code, u.active AS new_active,
+                          (u.password_hash = o.password_hash) AS same_pw
+                     FROM public.app_users o LEFT JOIN ops.users u ON u.username = lower(o.username)
+                    ORDER BY 1""")
+    check, bad = [], []
+    for name, old_role, act, new_role, new_act, same_pw in cur.fetchall():
+        check.append(f"{name}: {old_role} -> {new_role}{'' if act else ' (disabled)'}")
+        want = "main_admin" if key(name) == MAIN_ADMIN else ("admin" if old_role == "admin" else "user")
+        if new_role != want or not same_pw or bool(act) != bool(new_act):
+            bad.append(name)
+    report["logins"] = check
+    if bad:
+        raise RuntimeError(f"logins not copied correctly: {bad}")
+    cur.execute("ALTER TABLE public.app_users RENAME TO app_users_old")
+    report["old_table"] = "app_users renamed app_users_old (backup) - the website now logs in with ops.users"
+
+
 # ============================================================ SECTION 4: counts
 V2_TABLES = ["ops.users", "ops.settings", "ops.run_state", "core.brands", "core.option_values", "core.products",
              "core.product_listings", "core.stock_levels", "core.cost_history", "competitor.shops",
@@ -2151,7 +2207,8 @@ JOB_NAMES = {"all": "steps 1 + 2", "cost": "Airtable cost -> core.cost_history",
              "compare": "step 5: old vs new suggested price",
              "bundles": "step 6: bundles -> sales.bundles",
              "items": "step 6: Item Master -> core tables",
-             "extractor": "step 6c: old photo extractor data -> extractor tables"}
+             "extractor": "step 6c: old photo extractor data -> extractor tables",
+             "users": "role management: logins -> ops.users"}
 
 
 def job(save, kind="all", shops=None):
@@ -2185,6 +2242,8 @@ def job(save, kind="all", shops=None):
             move_item_master(cur, report)
         elif kind == "extractor":
             copy_extractor(cur, report)
+        elif kind == "users":
+            move_logins(cur, report)
         else:
             apply_migrations(cur, report)            # step 1 and step 2 in ONE transaction:
             copy_reference_data(cur, report)         # any error -> nothing at all is saved
@@ -2197,7 +2256,7 @@ def job(save, kind="all", shops=None):
             again = {"all": "/newdb/run", "cost": "/newdb-cost/run", "shops": "/newdb-shops/run",
                      "matches": "/newdb-matches/run", "compare": None,
                      "bundles": "/newdb-bundles/run", "items": "/newdb-items/run",
-                     "extractor": "/newdb-extractor/run"}[kind]
+                     "extractor": "/newdb-extractor/run", "users": "/newdb-users/run"}[kind]
             report["result"] = (f"TEST OK - everything undone, nothing saved. Open {again} to save." if again
                                 else "DONE - comparison only, nothing changed")
         status["state"] = "done"
@@ -2343,6 +2402,18 @@ def newdb_extractor_run():
     return start(save=True, kind="extractor")
 
 
+@newdb_bp.route("/newdb-users/test")
+def newdb_users_test():
+    """Role management: logins -> ops.users + role ticks + app_users renamed, checked, then undone (nothing saved)."""
+    return start(save=False, kind="users")
+
+
+@newdb_bp.route("/newdb-users/run")
+def newdb_users_run():
+    """Role management, saved (once): from now on logins are in ops.users and Settings -> Role management works."""
+    return start(save=True, kind="users")
+
+
 @newdb_bp.route("/newdb-sync/run")
 def newdb_sync_run():
     """Copy the changed shop-list rows NOW (the same thing the automatic check does every SYNC_MINUTES)."""
@@ -2366,7 +2437,8 @@ def newdb_status():
     try:
         conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")
         cur = conn.cursor()
-        for label, job_name in (("last_extractor", JOB_NAMES["extractor"]),
+        for label, job_name in (("last_logins", JOB_NAMES["users"]),
+                                ("last_extractor", JOB_NAMES["extractor"]),
                                 ("last_item_master", JOB_NAMES["items"]),
                                 ("last_bundles", JOB_NAMES["bundles"]),
                                 ("last_compare", JOB_NAMES["compare"]),

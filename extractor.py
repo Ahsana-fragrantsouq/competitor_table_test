@@ -89,7 +89,10 @@ def is_phone():
 
 
 def is_admin():
-    return g.get("role") == "admin"
+    """Role management (2026-12-11): the photo extractor needs the permission 'extractor.use'
+    (Admin / Main admin have it; tick it for other roles on Settings -> Role management)."""
+    from auth import can
+    return can("extractor.use")
 
 
 @extractor_bp.before_request
@@ -103,8 +106,8 @@ def admins_only_everywhere():
     if request.method == "GET" and "/api/" not in request.path and "/admin/" not in request.path:
         return ("<!doctype html><meta name='viewport' content='width=device-width, initial-scale=1'>"
                 "<body style='font-family:system-ui,sans-serif;padding:30px'><h2>Photo extractor</h2>"
-                "<p>Only admins can use the photo extractor.</p><p><a href='/'>Back</a></p></body>", 403)
-    return jsonify({"error": "Only admins can use the photo extractor."}), 403
+                "<p>Your role does not allow the photo extractor. Ask an admin (Settings &rarr; Role management).</p><p><a href='/'>Back</a></p></body>", 403)
+    return jsonify({"error": "Your role does not allow the photo extractor."}), 403
 
 
 def admin_only(view):
@@ -112,7 +115,7 @@ def admin_only(view):
     def wrapped(*a, **k):
         if not is_admin():
             log(f"[EXTRACTOR] Refused: {g.get('user')} is not an admin ({request.path})")
-            return jsonify({"error": "Only admins can do this."}), 403
+            return jsonify({"error": "Your role does not allow this."}), 403
         return view(*a, **k)
     return wrapped
 
