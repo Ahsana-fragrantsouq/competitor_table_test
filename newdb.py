@@ -2521,11 +2521,14 @@ AT_ORDERS, AT_LINES, AT_CUSTOMERS = "Orders", "Order Line items", "Customers"
 CHANNEL_MAP = {"shopify": "web_uae", "website": "web_uae", "trendyol": "trendyol", "amazon": "amazon_ae",
                "amazonae": "amazon_ae", "noon": "noon", "ebay": "ebay", "tiktok": "tiktok_us",
                "tiktokshop": "tiktok_us", "whatsapp": "whatsapp", "store": "store", "walkin": "store",
-               "offline": "store", "shop": "store"}
+               "offline": "store", "shop": "store",
+               "direct": "store"}                             # 2026-12-11 user: Direct -> "Walk-in / offline"
 PAYMENT_MAP = {"pending": "pending", "paid": "paid", "cancelled": "voided", "canceled": "voided", "voided": "voided",
-               "refunded": "refunded", "partiallypaid": "partially_paid", "partiallyrefunded": "partially_refunded"}
+               "refunded": "refunded", "completed": "paid",
+               "failed": "voided",                            # 2026-12-11 user: Failed -> "Voided"
+               "partiallypaid": "partially_paid", "partiallyrefunded": "partially_refunded"}
 SHIPPING_MAP = {"new": "unfulfilled", "unfulfilled": "unfulfilled", "pending": "unfulfilled",
-                "processing": "unfulfilled", "shipped": "fulfilled", "fulfilled": "fulfilled",
+                "processing": "unfulfilled", "packaged": "unfulfilled", "packed": "unfulfilled", "shipped": "fulfilled", "fulfilled": "fulfilled",
                 "delivered": "delivered", "returned": "returned", "cancelled": "cancelled", "canceled": "cancelled",
                 "partiallyshipped": "partial", "partial": "partial"}
 # Customer fields that were empty in the first 100 Airtable records: the first name found is used
@@ -2539,7 +2542,8 @@ ORDER_TRACKING = ["Tracking number", "Tracking Number", "AWB", "Tracking"]
 ORDER_PAY_REF = ["Payment Reference", "Payment reference"]
 PAYMENT_BY = "airtable import"                                # created_by of payments copied from Airtable
 CHARGE_FIELDS = [("Courier Charge", "courier"), ("Platform Charge", "platform_fee"),
-                 ("Cash Withdrawel Charge", "cash_withdrawal")]
+                 ("Cash Withdrawel Charge", "cash_withdrawal"), ("Payment Gateway charge", "payment_gateway"),
+                 ("Other Misc Charges like Duty, Tax", "other")]
 CHARGE_NOTE = "Airtable Order Line items"
 
 
@@ -2587,16 +2591,22 @@ def plain(v):
     return re.sub(r"[^a-z0-9]", "", str(v or "").lower())
 
 
-def phone_e164(v):
-    """'+971 50 123 4567' / '0501234567' / '501234567' / '00971...' -> '+971501234567'. None when not a number."""
+def phone_e164(v, country_code=None):
+    """'+971 50 123 4567' / '0501234567' / '501234567' / '00971...' -> '+971501234567'. None when not a number.
+    2026-12-11: the customer's Airtable "Country code" (like +92 / 92) completes a local number written without it
+    (Pakistan 0314..., Egypt 010...)."""
     s = str(first(v) or "").strip()
     if not s:
         return None
     digits = re.sub(r"\D", "", s)
+    code = re.sub(r"\D", "", str(country_code or ""))
     if s.startswith("+"):
         pass
     elif digits.startswith("00"):
         digits = digits[2:]
+    elif code and code != "971" and 1 <= len(code) <= 3:
+        if not (digits.startswith(code) and len(digits) >= 11):  # not already written with the country code
+            digits = code + digits.lstrip("0")
     elif digits.startswith("0") and len(digits) == 10:          # UAE mobile 05x xxx xxxx
         digits = "971" + digits[1:]
     elif len(digits) == 9 and digits.startswith("5"):            # UAE mobile without the 0
@@ -2680,59 +2690,87 @@ def copy_orders(cur, report, data, save):
             problems.setdefault(v, []).append(what)
         return c
 
-    # ---- customers -> crm.customers (+ Amazon / Trendyol / Shopify ids -> crm.customer_identities)
+    # ---- customers -> crm.customers (+ Amazon / Trendyol / eBay / Shopify ids -> crm.customer_identities)
+    # 2026-12-11 (user chose "Merge into one"): customers with the same WhatsApp number are the same person -> ONE
+    # customer is kept (the oldest Airtable record); the others' orders and platform ids go to it and their details
+    # fill the kept customer's empty ones. A number that cannot be read is kept in the notes.
     cr = report["customers"] = {}
     cur.execute("SELECT airtable_id, phone_e164 FROM crm.customers WHERE phone_e164 IS NOT NULL")
     phone_owner = {p: a for a, p in cur.fetchall()}
-    unknown_channel, bad_phone, same_phone, crow, idents = {}, [], [], [], []
-    for rid, created, f in customers:
+    unknown_channel, bad_phone, same_phone, merged, idents = {}, [], [], [], []
+    keep, alias, by_phone = {}, {}, {}                            # alias: merged Airtable id -> kept Airtable id
+    for rid, created, f in sorted(customers, key=lambda c: c[1] or ""):          # oldest first
         name = text(f.get("Customer Name"))
-        phone = phone_e164(f.get("Whatsapp number"))
-        if f.get("Whatsapp number") and not phone:
-            bad_phone.append(f"{name}: '{first(f.get('Whatsapp number'))}'")
-        if phone and phone_owner.get(phone, rid) != rid:          # the design allows one customer per WhatsApp no
-            same_phone.append(f"{name} ({rid}): {phone} already belongs to {phone_owner[phone]} - kept without it")
-            phone = None
-        if phone:
-            phone_owner[phone] = rid
+        cc = text(first(f.get("Country code")))
+        raw_phone = text(first(f.get("Whatsapp number")))
+        phone = phone_e164(raw_phone, cc)
+        notes = None
+        if raw_phone and not phone:
+            bad_phone.append(f"{name}: '{raw_phone}'")
+            notes = f"WhatsApp number in Airtable: {raw_phone}"
         tags = pick(f, CUST_TAGS)
         tags = [text(t) for t in (tags if isinstance(tags, list) else str(tags or "").split(",")) if text(t)]
-        crow.append((name, phone, phone_e164(pick(f, CUST_PHONE2)), text(f.get("Mail id")),
-                     text(f.get("Address")),
-                     channel(f.get("Acquired sales channel"), unknown_channel, name or rid),
-                     tags, int(amount(pick(f, CUST_POINTS)) or 0), rid, at_time(created) or "now"))
-        for field, ch in (("Amazon Id", "amazon_ae"), ("Trendyol Id", "trendyol")):
+        row = {"name": name, "phone": phone, "phone2": phone_e164(pick(f, CUST_PHONE2), cc),
+               "email": text(f.get("Mail id")), "address": text(f.get("Address")),
+               "country": cc.upper() if cc and re.fullmatch(r"[A-Za-z]{2}", cc) else None,
+               "channel": channel(f.get("Acquired sales channel"), unknown_channel, name or rid),
+               "tags": tags, "points": int(amount(pick(f, CUST_POINTS)) or 0), "notes": notes,
+               "created": at_time(created) or "now"}
+        for field, ch in (("Amazon Id", "amazon_ae"), ("Trendyol Id", "trendyol"), ("Ebay Customer ID", "ebay")):
             if text(first(f.get(field))):
                 idents.append((rid, ch, text(first(f.get(field)))))
         if text(first(pick(f, CUST_SHOPIFY_ID))):
             idents.append((rid, "web_uae", text(first(pick(f, CUST_SHOPIFY_ID)))))
+        k = by_phone.get(phone) if phone else None
+        if k:                                                     # same number as an older customer -> merge
+            alias[rid] = k
+            kr = keep[k]
+            for col in ("name", "phone2", "email", "address", "country", "channel", "notes"):
+                kr[col] = kr[col] or row[col]
+            kr["tags"] = kr["tags"] + [t for t in row["tags"] if t not in kr["tags"]]
+            kr["points"] = max(kr["points"], row["points"])
+            merged.append(f"{name} ({rid}) -> {keep[k]['name']} ({k}): {phone}")
+            continue
+        if phone and phone_owner.get(phone, rid) != rid:          # number saved before on another customer
+            same_phone.append(f"{name} ({rid}): {phone} already belongs to {phone_owner[phone]} - kept without it")
+            row["phone"] = None
+        elif phone:
+            phone_owner[phone] = rid
+            by_phone[phone] = rid
+        keep[rid] = row
+    crow = [(r["name"], r["phone"], r["phone2"], r["email"], r["address"], r["country"], r["channel"], r["tags"],
+             r["points"], r["notes"], rid, r["created"]) for rid, r in keep.items()]
     got = psycopg2.extras.execute_values(cur, """
-        INSERT INTO crm.customers (name, phone_e164, phone2_e164, email, address_line, acquired_channel, tags,
-                                   loyalty_points, airtable_id, created_at, created_by)
+        INSERT INTO crm.customers (name, phone_e164, phone2_e164, email, address_line, country_code,
+                                   acquired_channel, tags, loyalty_points, notes, airtable_id, created_at, created_by)
         VALUES %s
         ON CONFLICT (airtable_id) DO UPDATE SET
           name = EXCLUDED.name, phone_e164 = EXCLUDED.phone_e164, phone2_e164 = EXCLUDED.phone2_e164,
-          email = EXCLUDED.email, address_line = EXCLUDED.address_line,
+          email = EXCLUDED.email, address_line = EXCLUDED.address_line, country_code = EXCLUDED.country_code,
           acquired_channel = EXCLUDED.acquired_channel, tags = EXCLUDED.tags,
-          loyalty_points = EXCLUDED.loyalty_points
+          loyalty_points = EXCLUDED.loyalty_points, notes = EXCLUDED.notes
         RETURNING airtable_id, id""", crow,
-        template="(%s, %s, %s, %s, %s, %s, %s::text[], %s, %s, %s::timestamptz, 'import')", fetch=True)
+        template="(%s, %s, %s, %s, %s, %s, %s, %s::text[], %s, %s, %s, %s::timestamptz, 'import')", fetch=True)
     cust_id = dict(got)
-    idents = [(cust_id[r], ch, ext) for r, ch, ext in idents]
-    if idents:
-        got = psycopg2.extras.execute_values(cur, """
-            INSERT INTO crm.customer_identities (customer_id, channel_code, external_id) VALUES %s
-            ON CONFLICT (channel_code, external_id) DO NOTHING RETURNING 1""", idents, fetch=True)
+    for rid, k in alias.items():                                  # merged records -> the kept customer
+        cust_id[rid] = cust_id[k]
+    idents = list({(ch, ext): (cust_id[r], ch, ext) for r, ch, ext in idents}.values())
+    got = psycopg2.extras.execute_values(cur, """
+        INSERT INTO crm.customer_identities (customer_id, channel_code, external_id) VALUES %s
+        ON CONFLICT (channel_code, external_id) DO NOTHING RETURNING 1""", idents, fetch=True) if idents else []
     cr.update({"airtable_customers": len(customers), "copied_or_updated": len(crow),
-               "platform_ids_saved": len(got) if idents else 0,
-               "platform_ids_already_used_by_another_customer": len(idents) - (len(got) if idents else 0),
-               "whatsapp_number_not_readable": len(bad_phone), "examples_not_readable": example(bad_phone, 20),
-               "same_whatsapp_number_as_another_customer": len(same_phone),
+               "merged_same_whatsapp_number": len(merged), "merged_examples": example(merged, 20),
+               "platform_ids_saved": len(got),
+               "platform_ids_already_used_by_another_customer": len(idents) - len(got),
+               "whatsapp_number_not_readable_kept_in_notes": len(bad_phone),
+               "examples_not_readable": example(bad_phone, 20),
+               "same_whatsapp_number_as_a_customer_saved_before": len(same_phone),
                "examples_same_number": example(same_phone, 20),
                "unknown_acquired_channel": {k: len(v) for k, v in unknown_channel.items()},
                "airtable_fields_not_copied": unused_fields(customers, [
                    "Customer Name", "Whatsapp number", "Mail id", "Address", "Acquired sales channel", "Amazon Id",
-                   "Trendyol Id"] + CUST_PHONE2 + CUST_TAGS + CUST_POINTS + CUST_SHOPIFY_ID)})
+                   "Trendyol Id", "Ebay Customer ID", "Country code"]
+                   + CUST_PHONE2 + CUST_TAGS + CUST_POINTS + CUST_SHOPIFY_ID)})
 
     # ---- order lines grouped by order (Airtable link "Order", else the order's channel order id)
     order_by_ext = {}
@@ -2756,12 +2794,21 @@ def copy_orders(cur, report, data, save):
     ext_owner = {(c, e): a for c, e, a in cur.fetchall()}
     unknown_channel, unknown_pay, unknown_ship, skipped, dup_ext = {}, {}, {}, [], []
     no_date, slips_new, slips_failed, slips_kept, extra_files = 0, 0, [], 0, 0
+    guessed = []
     orow, pay_refs = [], {}
     for rid, created, f in orders:
         label = f"{f.get('Order #') or ''} {text(f.get('Order ID')) or rid}".strip()
         my_lines = lines_of.get(rid, [])
-        ch = channel(f.get("Sales Channel") or (my_lines and my_lines[0][1].get("Sales Channel")),
-                     unknown_channel, label)
+        ch_txt = f.get("Sales Channel") or (my_lines and my_lines[0][1].get("Sales Channel"))
+        ch = channel(ch_txt, unknown_channel, label)
+        if not text(first(ch_txt)):
+            # 2026-12-11 (user: "Guess from the order id"): empty Sales Channel -> Amazon-style id 402-7524426-9878708
+            # = Amazon, Shopify-style 13-14 digit number = website UAE; anything else is left out
+            oid_txt = text(f.get("Order ID")) or ""
+            ch = ("amazon_ae" if re.fullmatch(r"\d{3}-\d{7}-\d{7}", oid_txt) else
+                  "web_uae" if re.fullmatch(r"\d{13,14}", oid_txt) else None)
+            if ch:
+                guessed.append(f"{label}: {ch}")
         if not ch:
             skipped.append(f"{label}: sales channel '{text(first(f.get('Sales Channel'))) or 'empty'}' unknown")
             continue
@@ -2902,6 +2949,7 @@ def copy_orders(cur, report, data, save):
                 "orders_without_customer": sum(1 for r in orow if r[4] is None),
                 "orders_without_order_date_used_airtable_created_time": no_date,
                 "same_channel_order_id_twice": len(dup_ext), "same_order_id_examples": example(dup_ext, 20),
+                "empty_sales_channel_guessed_from_order_id": example(guessed, 20),
                 "unknown_sales_channel": {k: len(v) for k, v in unknown_channel.items()},
                 "unknown_payment_status_saved_as_pending": unknown_pay,
                 "unknown_shipping_status_saved_as_unfulfilled": unknown_ship,
