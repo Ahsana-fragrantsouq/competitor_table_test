@@ -187,6 +187,16 @@ def brand_of(cur, brand_text):
                    WHERE name = %s OR lower(%s) = ANY (SELECT lower(a) FROM unnest(aliases) a)
                    ORDER BY (name = %s) DESC LIMIT 1""", (b, b, b))
     row = cur.fetchone()
+    if not row:
+        # TEST SITE (2026-12-11, user: "even the brand is available why its showing brands not available"):
+        # "Penhaligon's" in the photo = "Penhaligons" in Brands. Second try with only letters and digits
+        # (apostrophes, spaces, dots, dashes, accents-free text ignored), by name or alias.
+        cur.execute("""SELECT id, name FROM core.brands
+                       WHERE regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = regexp_replace(lower(%s), '[^a-z0-9]', '', 'g')
+                          OR regexp_replace(lower(%s), '[^a-z0-9]', '', 'g') = ANY (
+                               SELECT regexp_replace(lower(a), '[^a-z0-9]', '', 'g') FROM unnest(aliases) a)
+                       ORDER BY id LIMIT 1""", (b, b))
+        row = cur.fetchone() if re.sub(r"[^a-z0-9]", "", b.lower()) else None
     return (row[0], row[1]) if row else (None, None)
 
 
