@@ -55,6 +55,8 @@ Links (open in the browser, ?secret=RUN_SECRET):
   /newdb-users/test?secret=...      role management: logins app_users -> ops.users, role ticks (User = same as before),
                                     app_users renamed app_users_old - then undone (nothing saved)
   /newdb-users/run?secret=...       same, SAVED (once only). Then Settings -> Role management works (roles.py).
+  /newdb-airtable/test?secret=...   CRM step 1: READS Airtable only and lists the fields (type + 3 examples) of the
+                                    Orders / Order line items / Customers / Lead tables. &tables=A,B = only those.
   /newdb-sync/run?secret=...   copies the shop-list rows changed since the last check, now. The website also does
                                this by itself every 15 minutes (SECTION 3d; Render env NEWDB_SYNC=off stops it).
 
@@ -2412,6 +2414,83 @@ def newdb_users_test():
 def newdb_users_run():
     """Role management, saved (once): from now on logins are in ops.users and Settings -> Role management works."""
     return start(save=True, kind="users")
+
+
+# ============================================================ SECTION 3l: CRM step 1 (orders) - look at Airtable first
+# CRM (2026-12-11, user: "orders ... customer ... whatsapp log ... we can do these 3 by 3 steps. after completing
+# orders move to next. and take all the datas from airtable"). Before copying anything we need the real Airtable
+# field names, so this page only READS Airtable (nothing is written anywhere) and lists, for the Orders / Order
+# line items / Customers / Lead tables, every field with its type and 3 example values.
+# /newdb-airtable/test?secret=...                     tables whose name has order / customer / lead / whatsapp
+# /newdb-airtable/test?secret=...&tables=Orders,Customers   only these tables (exact Airtable names)
+AT_FIELD_WORDS = ("order", "customer", "lead", "whatsapp", "line item")
+AT_FALLBACK_TABLES = ["Orders", "Order Line items", "Customers", "Lead table"]
+
+
+def at_get(path, params=None):
+    import requests
+    token = os.environ.get("AIRTABLE_TOKEN", "")
+    if not token:
+        raise RuntimeError("AIRTABLE_TOKEN is not set in Render -> Environment, so Airtable cannot be read")
+    for _ in range(5):
+        r = requests.get("https://api.airtable.com/v0/" + path, headers={"Authorization": f"Bearer {token}"},
+                         params=params or {}, timeout=60)
+        if r.status_code == 429:                   # too many requests -> wait and try again
+            time.sleep(30)
+            continue
+        return r
+    return r
+
+
+def short_value(v):
+    """Airtable value -> short text for the field list (files show only their file name)."""
+    if isinstance(v, list):
+        v = [x.get("filename") or x.get("url") if isinstance(x, dict) else x for x in v[:3]]
+    elif isinstance(v, dict):
+        v = v.get("filename") or v.get("name") or v.get("email") or v
+    s = json.dumps(v, ensure_ascii=False, default=str) if not isinstance(v, str) else v
+    return s if len(s) <= 80 else s[:77] + "..."
+
+
+@newdb_bp.route("/newdb-airtable/test")
+def newdb_airtable_test():
+    if not secret_ok():
+        return jsonify({"ok": False, "error": "wrong secret"}), 403
+    wanted = [t.strip() for t in (request.args.get("tables") or "").split(",") if t.strip()]
+    out = {"note": "READ ONLY: Airtable is only read, nothing is saved"}
+    try:
+        tables = None
+        r = at_get(f"meta/bases/{AT_BASE_ID}/tables")
+        if r.ok:                                       # token may read the base's table list
+            all_tables = r.json().get("tables", [])
+            out["all_tables_in_base"] = [t["name"] for t in all_tables]
+            tables = [t for t in all_tables
+                      if (t["name"] in wanted if wanted else any(w in t["name"].lower() for w in AT_FIELD_WORDS))]
+        else:
+            out["table_list"] = (f"the token may not read the table list ({r.status_code}), so fields are taken "
+                                 f"from the records. Use &tables=Name1,Name2 for other tables.")
+            tables = [{"name": n, "id": n, "fields": None} for n in (wanted or AT_FALLBACK_TABLES)]
+        for t in tables:
+            rr = at_get(f"{AT_BASE_ID}/{t['id']}", {"pageSize": 100})
+            if not rr.ok:
+                out[t["name"]] = f"could not read: {rr.status_code} {rr.text[:200]}"
+                continue
+            recs = [x.get("fields", {}) for x in rr.json().get("records", [])]
+            if t.get("fields") is not None:
+                names = [(f["name"], f["type"]) for f in t["fields"]]
+            else:
+                seen = {}
+                for f in recs:
+                    for n, v in f.items():
+                        seen.setdefault(n, type(v).__name__)
+                names = sorted(seen.items())
+            out[t["name"]] = {
+                "fields": {n: {"type": typ, "examples": [short_value(f[n]) for f in recs if f.get(n) not in
+                                                         (None, "", [])][:3]} for n, typ in names}}
+        return jsonify(out)
+    except Exception as ex:
+        out["error"] = str(ex).strip()[:500]
+        return jsonify(out), 500
 
 
 @newdb_bp.route("/newdb-sync/run")
