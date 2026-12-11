@@ -32,6 +32,23 @@
   .export-btn:hover { background: #086531; }
   .table-scroll { overflow-x: auto; }   /* wide tables scroll sideways on phones */
 
+  /* Generate SKU popup (2026-12-11): pick a matching product of ours, or create a new one */
+  .sku-pop-bg { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 100; }
+  .sku-pop-bg.show { display: flex; }
+  .sku-pop { background: #fff; border-radius: 10px; padding: 20px; width: min(640px, 94vw); max-height: 86vh; overflow-y: auto; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+  .sku-pop h3 { margin: 0 0 4px; }
+  .sku-pop .item { color: #555; font-size: 13px; margin-bottom: 12px; }
+  .sku-pop label.opt { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; margin-bottom: 6px; cursor: pointer; font-size: 14px; }
+  .sku-pop label.opt:hover { background: #f7f7f7; }
+  .sku-pop label.opt input { margin-top: 3px; }
+  .sku-pop .sku { font-weight: 600; }
+  .sku-pop .tag { font-size: 11px; background: #e8f5e9; color: #1a7a1a; border-radius: 4px; padding: 1px 6px; margin-left: 6px; }
+  .sku-pop .tag.t { background: #fff3e0; color: #a65c00; }
+  .sku-pop .none { color: #555; font-size: 13px; margin: 6px 0 10px; }
+  .sku-pop .acts { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+  .sku-pop .acts .cancel { background: #fff; color: #111; border: 1px solid #ccc; }
+  .sku-pop .acts .go { background: #0a7a3d; }
+
   @media (max-width: 700px) {
     body { margin: 12px; }
     .table-actions { flex-wrap: wrap; }
@@ -99,7 +116,7 @@ the "Full reset" JS block further down.
           <td>
             {% if not row.sku %}
             <button class="save-airtable-btn"
-              onclick="saveToAirtable(this)"
+              onclick="openSkuPopup(this)"
               data-id="{{ row.id }}"
               data-brand="{{ row.brand or '' }}"
               data-name="{{ row.name or '' }}"
@@ -128,7 +145,128 @@ the "Full reset" JS block further down.
 <h2>Corrections Log ({{ corrections|length }})</h2>
 {{ render_table(corrections, ["id", "shop_name", "item_context", "field_name", "original_value", "corrected_value", "created_at"], {}, "corrections") }}
 
+<div class="sku-pop-bg" id="skuPopBg">
+  <div class="sku-pop" role="dialog" aria-modal="true" aria-labelledby="skuPopTitle">
+    <h3 id="skuPopTitle">Generate SKU</h3>
+    <div class="item" id="skuPopItem"></div>
+    <div id="skuPopList">Looking for matching products...</div>
+    <div class="status-msg" id="skuPopMsg"></div>
+    <div class="acts">
+      <button type="button" class="cancel" onclick="closeSkuPopup()">Cancel</button>
+      <button type="button" class="go" id="skuPopGo" onclick="skuPopupGo()" disabled>Create new product + SKU</button>
+    </div>
+  </div>
+</div>
+
 <script>
+// Generate SKU popup (2026-12-11, user: "show the list of products matching that item and radio button for each
+// product. if click any product apply that product's sku, if there is no matching, no click then create new
+// product, sku etc"). Picked product -> its SKU is put on this item (same as typing it + Update SKUs).
+// Nothing picked -> a new product + SKU is made in Item Master (the old Generate SKU).
+let skuPopButton = null;
+
+function escHtml(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function skuPopSetGo() {
+  const picked = document.querySelector('input[name="skuPick"]:checked');
+  const go = document.getElementById("skuPopGo");
+  go.disabled = false;
+  go.textContent = picked && picked.value ? `Use SKU ${picked.dataset.sku}` : "Create new product + SKU";
+}
+
+async function openSkuPopup(button) {
+  skuPopButton = button;
+  const { id, brand, name, size, concentration, gender } = button.dataset;
+  document.getElementById("skuPopItem").textContent =
+    [brand, name, size, concentration, gender].filter(x => x).join(" · ");
+  document.getElementById("skuPopList").textContent = "Looking for matching products...";
+  document.getElementById("skuPopMsg").textContent = "";
+  document.getElementById("skuPopGo").disabled = true;
+  document.getElementById("skuPopBg").classList.add("show");
+
+  const listEl = document.getElementById("skuPopList");
+  try {
+    const q = new URLSearchParams({ id, brand, name, size });
+    const res = await fetch(`/extractor/admin/sku-candidates?${q}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Unknown error");
+    let html = "";
+    if (data.products.length) {
+      html += '<div class="none">Matching products in Item Master - pick one to use its SKU:</div>';
+      for (const p of data.products) {
+        html += `<label class="opt"><input type="radio" name="skuPick" value="${p.id}" data-sku="${escHtml(p.sku)}" data-pname="${escHtml(p.product_name)}">` +
+                `<span><span class="sku">${escHtml(p.sku)}</span>` +
+                (p.same_size ? '<span class="tag">same size</span>' : "") +
+                (p.tester ? '<span class="tag t">tester</span>' : "") +
+                `<br>${escHtml(p.product_name)}</span></label>`;
+      }
+    } else {
+      html += '<div class="none">No matching products in Item Master.</div>';
+    }
+    html += '<label class="opt"><input type="radio" name="skuPick" value="" checked>' +
+            '<span><span class="sku">None of these</span><br>Create a new product and SKU in Item Master</span></label>';
+    listEl.innerHTML = html;
+    listEl.querySelectorAll('input[name="skuPick"]').forEach(r => r.addEventListener("change", skuPopSetGo));
+    skuPopSetGo();
+  } catch (err) {
+    listEl.innerHTML = "";
+    document.getElementById("skuPopMsg").textContent = `Could not look for matches: ${err.message}. You can still create a new product.`;
+    document.getElementById("skuPopMsg").className = "status-msg status-error";
+    skuPopSetGo();
+  }
+}
+
+function closeSkuPopup() {
+  document.getElementById("skuPopBg").classList.remove("show");
+  skuPopButton = null;
+}
+
+document.getElementById("skuPopBg").addEventListener("click", e => {
+  if (e.target.id === "skuPopBg") closeSkuPopup();
+});
+
+async function skuPopupGo() {
+  const button = skuPopButton;
+  if (!button) return;
+  const picked = document.querySelector('input[name="skuPick"]:checked');
+  if (!picked || !picked.value) {            // nothing picked -> new product (old Generate SKU)
+    closeSkuPopup();
+    saveToAirtable(button);
+    return;
+  }
+  const go = document.getElementById("skuPopGo");
+  const msg = document.getElementById("skuPopMsg");
+  go.disabled = true;
+  msg.textContent = "Saving...";
+  msg.className = "status-msg";
+  try {
+    const res = await fetch("/extractor/admin/update-sku", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ updates: [{ id: parseInt(button.dataset.id, 10), sku: picked.dataset.sku }] }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Unknown error");
+    const row = button.closest("tr");
+    const skuInput = row.querySelector(".sku-input");
+    if (skuInput) {
+      skuInput.value = picked.dataset.sku;
+      skuInput.dataset.original = picked.dataset.sku;
+      skuInput.classList.remove("edited");
+    }
+    const pn = row.querySelector(".cell-product_name");
+    if (pn) pn.textContent = picked.dataset.pname;
+    button.remove();
+    closeSkuPopup();
+  } catch (err) {
+    msg.textContent = `Error: ${err.message}`;
+    msg.className = "status-msg status-error";
+    go.disabled = false;
+  }
+}
+
 // Export excel: only the ticked rows (all rows if nothing is ticked)
 document.getElementById("exportBtn").addEventListener("click", async () => {
   const msg = document.getElementById("exportMsg");

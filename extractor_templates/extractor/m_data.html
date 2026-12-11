@@ -77,6 +77,23 @@
     .ghost:disabled, .primary:disabled { opacity: .45; }
     .primary { flex: 1; height: 44px; border-radius: 10px; background: var(--gold); color: #1c1a17; font-size: 14px; font-weight: 600; }
     .primary:active { background: var(--gold-press); }
+
+    /* Generate SKU sheet (2026-12-11): pick a matching product of ours, or create a new one */
+    .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; z-index: 50; }
+    .sheet { width: 100%; max-height: 85vh; display: flex; flex-direction: column; background: var(--card);
+             border-top: 1px solid var(--line); border-radius: 16px 16px 0 0;
+             padding: 16px 16px calc(14px + env(safe-area-inset-bottom, 0px)); }
+    .sheet h3 { margin: 0 0 4px; font-size: 17px; }
+    .sheet .item { font-size: 13px; color: var(--muted); margin-bottom: 10px; line-height: 1.4; }
+    .sheet .opts { overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1; }
+    .sheet .note { font-size: 13px; color: var(--muted); margin: 4px 0 8px; }
+    .sheet label.opt { display: flex; gap: 10px; align-items: flex-start; padding: 10px; margin-bottom: 8px;
+                       border: 1px solid var(--line); border-radius: 10px; background: var(--field); font-size: 14px; line-height: 1.4; }
+    .sheet label.opt input { width: 20px; height: 20px; flex-shrink: 0; accent-color: var(--gold); margin: 1px 0 0; }
+    .sheet .s { font-weight: 600; }
+    .sheet .tag { font-size: 11px; border-radius: 4px; padding: 1px 6px; margin-left: 6px; color: var(--green); border: 1px solid var(--green); }
+    .sheet .tag.t { color: var(--amber); border-color: var(--amber); }
+    .sheet .foot-row { margin-top: 10px; }
   </style>
 </head>
 <body>
@@ -105,6 +122,19 @@
       <button id="updateSkusBtn" class="primary" type="button" disabled>Update SKUs</button>
     </div>
   </footer>
+
+  <div id="skuSheet" class="sheet-bg" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="skuSheetTitle">
+      <h3 id="skuSheetTitle">Generate SKU</h3>
+      <div id="skuSheetItem" class="item"></div>
+      <div id="skuSheetList" class="opts"></div>
+      <div id="skuSheetMsg" class="msg" role="status"></div>
+      <div class="foot-row">
+        <button id="skuSheetCancel" class="ghost" type="button">Cancel</button>
+        <button id="skuSheetGo" class="primary" type="button" disabled>Create new product + SKU</button>
+      </div>
+    </div>
+  </div>
 
 <!-- Data from the server (Flask fills this in). Kept separate from the code below
      so VS Code doesn't flag the Flask template tags as JavaScript errors. -->
@@ -320,12 +350,104 @@ $('updateSkusBtn').addEventListener('click', async () => {
 });
 
 /* ------------------------- Generate SKU ------------------------- */
+/* 2026-12-11 (user: "when click generate sku opens a popup ... show the list of products matching that item and
+   radio button for each product. if click any product apply that product's sku, if there is no matching, no click
+   then create new product, sku etc" - "add to phone too"): Generate SKU opens a sheet with the matching products
+   of ours (GET /admin/sku-candidates). Picked product -> its SKU is put on the item (POST /admin/update-sku).
+   Nothing picked ("None of these") -> a new product + SKU in Item Master (POST /admin/create-in-airtable). */
+
+let sheetBtn = null, sheetRow = null;
+
+function sheetSetGo() {
+  const p = document.querySelector('input[name="skuPick"]:checked');
+  $('skuSheetGo').disabled = false;
+  $('skuSheetGo').textContent = p && p.value ? `Use SKU ${p.dataset.sku}` : 'Create new product + SKU';
+}
+
+function closeSheet() {
+  $('skuSheet').hidden = true;
+  sheetBtn = sheetRow = null;
+}
 
 $('list').addEventListener('click', async (e) => {
   const btn = e.target.closest('.airtable-btn');
   if (!btn) return;
   const id = +btn.dataset.id;
   const row = DATA.master_table.find((r) => r.id === id);
+  sheetBtn = btn; sheetRow = row;
+  $('skuSheetItem').innerHTML = join(row.brand, row.name, row.size, row.concentration, row.gender);
+  $('skuSheetList').textContent = 'Looking for matching products…';
+  $('skuSheetMsg').textContent = '';
+  $('skuSheetMsg').className = 'msg';
+  $('skuSheetGo').disabled = true;
+  $('skuSheet').hidden = false;
+  log(`Generate SKU #${id}: looking for matching products`);
+  try {
+    const q = new URLSearchParams({ id, brand: row.brand || '', name: row.name || '', size: row.size || '' });
+    const res = await fetch(`/extractor/admin/sku-candidates?${q}`);
+    if (res.status === 401) return toLogin();
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `status ${res.status}`);
+    if (sheetRow !== row) return;            // sheet was closed / another item opened meanwhile
+    let html = data.products.length
+      ? '<div class="note">Matching products in Item Master - pick one to use its SKU:</div>'
+      : '<div class="note">No matching products in Item Master.</div>';
+    for (const p of data.products) {
+      html += `<label class="opt"><input type="radio" name="skuPick" value="${p.id}" data-sku="${esc(p.sku)}" data-pname="${esc(p.product_name)}">` +
+              `<span><span class="s">${esc(p.sku)}</span>${p.same_size ? '<span class="tag">same size</span>' : ''}` +
+              `${p.tester ? '<span class="tag t">tester</span>' : ''}<br>${esc(p.product_name)}</span></label>`;
+    }
+    html += '<label class="opt"><input type="radio" name="skuPick" value="" checked>' +
+            '<span><span class="s">None of these</span><br>Create a new product and SKU in Item Master</span></label>';
+    $('skuSheetList').innerHTML = html;
+    log(`Generate SKU #${id}: ${data.products.length} matching product(s)`);
+  } catch (err) {
+    warn(`Matching products #${id} failed:`, err.message);
+    $('skuSheetList').innerHTML = '';
+    $('skuSheetMsg').textContent = `Could not look for matches (${err.message}). You can still create a new product.`;
+    $('skuSheetMsg').className = 'msg error';
+  }
+  sheetSetGo();
+});
+
+$('skuSheetList').addEventListener('change', sheetSetGo);
+$('skuSheetCancel').addEventListener('click', closeSheet);
+$('skuSheet').addEventListener('click', (e) => { if (e.target.id === 'skuSheet') closeSheet(); });
+
+$('skuSheetGo').addEventListener('click', async () => {
+  const btn = sheetBtn, row = sheetRow;
+  if (!btn || !row) return;
+  const p = document.querySelector('input[name="skuPick"]:checked');
+  if (!p || !p.value) { closeSheet(); return generateSku(btn, row); }   // nothing picked -> new product
+
+  log(`Use SKU ${p.dataset.sku} for #${row.id}`);
+  $('skuSheetGo').disabled = true;
+  $('skuSheetMsg').textContent = 'Saving…';
+  $('skuSheetMsg').className = 'msg';
+  try {
+    const res = await fetch('/extractor/admin/update-sku', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ updates: [{ id: row.id, sku: p.dataset.sku }] }),
+    });
+    if (res.status === 401) return toLogin();
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `status ${res.status}`);
+    row.sku = p.dataset.sku;
+    row.product_name = p.dataset.pname;
+    delete skuEdits[row.id];
+    closeSheet();
+    setMsg(`SKU ${row.sku} put on the item.`, 'ok');
+    render();
+  } catch (err) {
+    warn(`Use SKU #${row.id} failed:`, err.message);
+    $('skuSheetMsg').textContent = `Error: ${err.message}`;
+    $('skuSheetMsg').className = 'msg error';
+    $('skuSheetGo').disabled = false;
+  }
+});
+
+async function generateSku(btn, row) {
+  const id = row.id;
   const body = {
     id, brand: row.brand || '', name: row.name || '', size: row.size || '',
     concentration: row.concentration || '', gender: row.gender || '',
@@ -365,7 +487,7 @@ $('list').addEventListener('click', async (e) => {
     btn.disabled = false;
     btn.textContent = 'Generate SKU';
   }
-});
+}
 
 /* ------------------------- Navigation ------------------------- */
 

@@ -783,6 +783,65 @@ def admin_update_sku():
         conn.close()
 
 
+@extractor_bp.route("/admin/sku-candidates")
+@admin_only
+def admin_sku_candidates():
+    """Products of ours that look like this saved item, for the Generate SKU popup.
+    TEST SITE (2026-12-11, user: "when click generate sku opens a popup ... show the list of products matching
+    that item and radio button for each product. if click any product apply that product's sku, if there is no
+    matching, no click then create new product, sku etc in corresponding item master").
+    Same brand + a similar perfume name (pg_trgm), the same size first. If the brand is not in Brands, the
+    whole product name is compared over all brands. At most 15 products."""
+    try:
+        row_id = int(request.args.get("id", ""))
+    except ValueError:
+        return jsonify({"error": "Missing or invalid 'id'"}), 400
+    conn = _conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("""SELECT brand_text, name, size_label, condition FROM extractor.items WHERE id = %s""", (row_id,))
+        row = cur.fetchone()
+        if not row:
+            return jsonify({"error": "Item not found"}), 404
+        brand, name, size, condition = row
+        brand = request.args.get("brand") or brand or ""
+        name = request.args.get("name") or name or ""
+        size = request.args.get("size") or size or ""
+        if not name.strip():
+            return jsonify({"products": []}), 200
+        brand_id, brand_name = brand_of(cur, brand) if brand.strip() else (None, None)
+        if brand_id:
+            cur.execute("""
+                SELECT p.id, p.sku, p.product_name, p.size_label, p.is_tester,
+                       GREATEST(similarity(lower(p.perfume_name), lower(%(n)s)),
+                                word_similarity(lower(%(n)s), lower(p.perfume_name))) AS score
+                  FROM core.products p
+                 WHERE p.brand_id = %(b)s AND p.status <> 'deleted'
+                   AND GREATEST(similarity(lower(p.perfume_name), lower(%(n)s)),
+                                word_similarity(lower(%(n)s), lower(p.perfume_name))) >= 0.3
+                 ORDER BY (lower(replace(coalesce(p.size_label, ''), ' ', '')) = %(s)s) DESC, score DESC, p.sku
+                 LIMIT 15""", {"n": name.strip(), "b": brand_id, "s": _norm_size(size)})
+        else:
+            full = " ".join(x.strip() for x in (brand, name) if x and x.strip())
+            cur.execute("""
+                SELECT p.id, p.sku, p.product_name, p.size_label, p.is_tester,
+                       word_similarity(lower(%(n)s), lower(p.product_name)) AS score
+                  FROM core.products p
+                 WHERE p.status <> 'deleted' AND word_similarity(lower(%(n)s), lower(p.product_name)) >= 0.4
+                 ORDER BY (lower(replace(coalesce(p.size_label, ''), ' ', '')) = %(s)s) DESC, score DESC, p.sku
+                 LIMIT 15""", {"n": full, "s": _norm_size(size)})
+        out = [{"id": pid, "sku": sku, "product_name": pname, "size": size_label or "",
+                "tester": bool(tester) or (sku or "").upper().endswith("T") or "tester" in (pname or "").lower(),
+                "same_size": _norm_size(size_label) == _norm_size(size) and bool(size)}
+               for pid, sku, pname, size_label, tester, _ in cur.fetchall()]
+        return jsonify({"products": out}), 200
+    except Exception as e:
+        log(f"[EXTRACTOR] sku-candidates failed: {e}")
+        return jsonify({"error": str(e)}), 502
+    finally:
+        conn.close()
+
+
 @extractor_bp.route("/admin/create-in-airtable", methods=["POST"])   # old link name kept: the screens call it
 @admin_only
 def admin_create_sku():
