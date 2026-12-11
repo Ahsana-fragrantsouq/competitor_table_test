@@ -57,6 +57,9 @@ Links (open in the browser, ?secret=RUN_SECRET):
   /newdb-users/run?secret=...       same, SAVED (once only). Then Settings -> Role management works (roles.py).
   /newdb-airtable/test?secret=...   CRM step 1: READS Airtable only and lists the fields (type + 3 examples) of the
                                     Orders / Order line items / Customers / Lead tables. &tables=A,B = only those.
+  /newdb-orders/test?secret=...     CRM step 1: Airtable Customers + Orders + Order line items -> crm.customers,
+                                    sales.orders / order_lines / order_charges, then undone (packing slips only counted)
+  /newdb-orders/run?secret=...      same, SAVED; packing slip PDFs copied to Cloudinary. Safe to repeat.
   /newdb-sync/run?secret=...   copies the shop-list rows changed since the last check, now. The website also does
                                this by itself every 15 minutes (SECTION 3d; Render env NEWDB_SYNC=off stops it).
 
@@ -2188,7 +2191,8 @@ V2_TABLES = ["ops.users", "ops.settings", "ops.run_state", "core.brands", "core.
              "core.product_listings", "core.stock_levels", "core.cost_history", "competitor.shops",
              "competitor.listings", "competitor.matches", "pricing.product_rules", "sales.bundles",
              "sales.bundle_items", "core.product_images", "extractor.batches", "extractor.items",
-             "extractor.corrections"]
+             "extractor.corrections", "crm.customers", "crm.customer_identities", "sales.orders",
+             "sales.order_lines", "sales.order_charges"]
 
 
 def counts(cur):
@@ -2210,7 +2214,8 @@ JOB_NAMES = {"all": "steps 1 + 2", "cost": "Airtable cost -> core.cost_history",
              "bundles": "step 6: bundles -> sales.bundles",
              "items": "step 6: Item Master -> core tables",
              "extractor": "step 6c: old photo extractor data -> extractor tables",
-             "users": "role management: logins -> ops.users"}
+             "users": "role management: logins -> ops.users",
+             "orders": "CRM step 1: Airtable orders + customers -> sales.orders / crm.customers"}
 
 
 def job(save, kind="all", shops=None):
@@ -2223,7 +2228,8 @@ def job(save, kind="all", shops=None):
     conn = None
     try:
         # Airtable is read BEFORE the database transaction opens (reading 9,600 records takes about a minute)
-        airtable = read_airtable_costs(report) if kind == "cost" else None
+        airtable = (read_airtable_costs(report) if kind == "cost" else
+                    read_airtable_orders(report) if kind == "orders" else None)
         conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")
         cur = conn.cursor()
         # one run at a time across ALL website processes (the threading lock only covers one process)
@@ -2246,6 +2252,8 @@ def job(save, kind="all", shops=None):
             copy_extractor(cur, report)
         elif kind == "users":
             move_logins(cur, report)
+        elif kind == "orders":
+            copy_orders(cur, report, airtable, save)
         else:
             apply_migrations(cur, report)            # step 1 and step 2 in ONE transaction:
             copy_reference_data(cur, report)         # any error -> nothing at all is saved
@@ -2258,7 +2266,8 @@ def job(save, kind="all", shops=None):
             again = {"all": "/newdb/run", "cost": "/newdb-cost/run", "shops": "/newdb-shops/run",
                      "matches": "/newdb-matches/run", "compare": None,
                      "bundles": "/newdb-bundles/run", "items": "/newdb-items/run",
-                     "extractor": "/newdb-extractor/run", "users": "/newdb-users/run"}[kind]
+                     "extractor": "/newdb-extractor/run", "users": "/newdb-users/run",
+                     "orders": "/newdb-orders/run"}[kind]
             report["result"] = (f"TEST OK - everything undone, nothing saved. Open {again} to save." if again
                                 else "DONE - comparison only, nothing changed")
         status["state"] = "done"
@@ -2493,6 +2502,442 @@ def newdb_airtable_test():
         return jsonify(out), 500
 
 
+# ============================================================ SECTION 3m: CRM step 1 - Airtable orders -> sales.orders
+# CRM step 1 (2026-12-11, user: "orders - order number, orderid, channel Order id, shopify order no, orderline items,
+# customer, order date, shipping date, order packing slip, payment status, shipping status, payment reference, sales
+# channel ... take all the datas from airtable"). Airtable is only READ. Choices made by the user (2026-12-11):
+#   - Airtable Customers are copied in the same job (orders point at a customer); the Customers PAGE is step 2
+#   - Shopify order no + packing slip: 2 extra columns (db_v2/003_order_extras.sql)
+#   - packing slip PDFs are copied to Cloudinary (Airtable file links stop working after a few hours);
+#     on /test nothing is uploaded, the report only counts them
+#   - payment reference: first thought not in Airtable; the user's screenshot (2026-12-11) shows Orders field
+#     "Payment Reference" -> copied into sales.payments (design place): one row per order that has one,
+#     method = payment mode (or 'unknown'), amount = order total, paid at = order date
+#   - Payment Status "Cancelled" -> payment 'voided' (shipping status stays 'cancelled')
+#   - Sales Channel "Shopify" -> web_uae (all of them)
+# Safe to repeat: customers and orders are found again by their Airtable record id and updated, never doubled.
+# The lines and Airtable charges of a copied order are replaced by the latest Airtable ones each time.
+AT_ORDERS, AT_LINES, AT_CUSTOMERS = "Orders", "Order Line items", "Customers"
+CHANNEL_MAP = {"shopify": "web_uae", "website": "web_uae", "trendyol": "trendyol", "amazon": "amazon_ae",
+               "amazonae": "amazon_ae", "noon": "noon", "ebay": "ebay", "tiktok": "tiktok_us",
+               "tiktokshop": "tiktok_us", "whatsapp": "whatsapp", "store": "store", "walkin": "store",
+               "offline": "store", "shop": "store"}
+PAYMENT_MAP = {"pending": "pending", "paid": "paid", "cancelled": "voided", "canceled": "voided", "voided": "voided",
+               "refunded": "refunded", "partiallypaid": "partially_paid", "partiallyrefunded": "partially_refunded"}
+SHIPPING_MAP = {"new": "unfulfilled", "unfulfilled": "unfulfilled", "pending": "unfulfilled",
+                "processing": "unfulfilled", "shipped": "fulfilled", "fulfilled": "fulfilled",
+                "delivered": "delivered", "returned": "returned", "cancelled": "cancelled", "canceled": "cancelled",
+                "partiallyshipped": "partial", "partial": "partial"}
+# Customer fields that were empty in the first 100 Airtable records: the first name found is used
+CUST_PHONE2 = ["Contact number2", "Contact number 2", "Contact Number", "Contact No", "Mobile 2", "Phone 2"]
+CUST_TAGS = ["Tag", "Tags"]
+CUST_POINTS = ["Loyalty points", "Loyalty Points", "Points"]
+CUST_SHOPIFY_ID = ["Shopify Id", "Shopify ID", "Shopify customer id", "Shopify Customer Id"]
+ORDER_PAY_MODE = ["Payment Mode", "Payment mode", "Payment Method", "Payment method"]
+ORDER_COURIER = ["Courier", "Courier Name"]
+ORDER_TRACKING = ["Tracking number", "Tracking Number", "AWB", "Tracking"]
+ORDER_PAY_REF = ["Payment Reference", "Payment reference"]
+PAYMENT_BY = "airtable import"                                # created_by of payments copied from Airtable
+CHARGE_FIELDS = [("Courier Charge", "courier"), ("Platform Charge", "platform_fee"),
+                 ("Cash Withdrawel Charge", "cash_withdrawal")]
+CHARGE_NOTE = "Airtable Order Line items"
+
+
+def at_all(table):
+    """Every record of one Airtable table: [(record id, created time, {field: value})]. READ only."""
+    out, offset = [], None
+    while True:
+        params = {"pageSize": 100}
+        if offset:
+            params["offset"] = offset
+        r = at_get(f"{AT_BASE_ID}/{table}", params)
+        if not r.ok:
+            raise RuntimeError(f"Airtable '{table}' read error {r.status_code}: {r.text[:300]}")
+        data = r.json()
+        out.extend((x["id"], x.get("createdTime"), x.get("fields", {})) for x in data.get("records", []))
+        offset = data.get("offset")
+        if not offset:
+            break
+        time.sleep(0.25)
+    log(f"[NEWDB-ORDERS] Read {len(out)} '{table}' records from Airtable")
+    return out
+
+
+def read_airtable_orders(report):
+    data = {t: at_all(t) for t in (AT_CUSTOMERS, AT_ORDERS, AT_LINES)}
+    report["airtable_records_read"] = {t: len(v) for t, v in data.items()}
+    return data
+
+
+def first(v):
+    """Airtable link / lookup list -> its first value; other values as they are."""
+    if isinstance(v, list):
+        return v[0] if v else None
+    return v
+
+
+def pick(f, names):
+    for n in names:
+        if f.get(n) not in (None, "", []):
+            return f[n]
+    return None
+
+
+def plain(v):
+    return re.sub(r"[^a-z0-9]", "", str(v or "").lower())
+
+
+def phone_e164(v):
+    """'+971 50 123 4567' / '0501234567' / '501234567' / '00971...' -> '+971501234567'. None when not a number."""
+    s = str(first(v) or "").strip()
+    if not s:
+        return None
+    digits = re.sub(r"\D", "", s)
+    if s.startswith("+"):
+        pass
+    elif digits.startswith("00"):
+        digits = digits[2:]
+    elif digits.startswith("0") and len(digits) == 10:          # UAE mobile 05x xxx xxxx
+        digits = "971" + digits[1:]
+    elif len(digits) == 9 and digits.startswith("5"):            # UAE mobile without the 0
+        digits = "971" + digits
+    p = "+" + digits
+    return p if re.fullmatch(r"\+[1-9][0-9]{6,14}", p) else None
+
+
+def at_time(v, fallback=None):
+    """Airtable date '2026-01-03' (UAE day) or date-time -> text Postgres reads as a time; None when unreadable."""
+    v = text(first(v)) or fallback
+    if not v:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        return v + " 00:00:00+04"
+    try:
+        datetime.fromisoformat(v.replace("Z", "+00:00"))
+        return v
+    except ValueError:
+        return None
+
+
+def at_date(v):
+    v = text(first(v))
+    return v[:10] if v and re.match(r"\d{4}-\d{2}-\d{2}", v) else None
+
+
+def amount(v):
+    try:
+        v = float(first(v))
+        return round(v, 2) if v == v else None                     # NaN -> None
+    except (TypeError, ValueError):
+        return None
+
+
+def upload_packing_slip(rec_id, att):
+    """Airtable PDF -> Cloudinary (folder packing_slips, name = Airtable order id). Returns the lasting link."""
+    import hashlib
+    import requests
+    cloud, key, secret = (os.environ.get(k) for k in ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY",
+                                                       "CLOUDINARY_API_SECRET"))
+    if not (cloud and key and secret):
+        raise RuntimeError("Cloudinary is not set up (CLOUDINARY_* in Render -> Environment)")
+    pdf = requests.get(att["url"], timeout=60)
+    pdf.raise_for_status()
+    folder, ts = "packing_slips", str(int(time.time()))
+    ext = os.path.splitext(att.get("filename") or "")[1] or ".pdf"
+    public_id = rec_id + ext
+    sig = hashlib.sha1(f"folder={folder}&public_id={public_id}&timestamp={ts}{secret}".encode()).hexdigest()
+    # "raw" = kept as the file it is (Cloudinary does not show PDFs uploaded as images on the free plan)
+    r = requests.post(f"https://api.cloudinary.com/v1_1/{cloud}/raw/upload",
+                      data={"api_key": key, "timestamp": ts, "folder": folder, "public_id": public_id,
+                            "signature": sig},
+                      files={"file": (att.get("filename") or public_id, pdf.content,
+                                      att.get("type") or "application/pdf")}, timeout=120)
+    r.raise_for_status()
+    return r.json()["secure_url"]
+
+
+def unused_fields(records, used):
+    seen = set()
+    for _, _, f in records:
+        seen.update(f)
+    return sorted(seen - set(used))
+
+
+def copy_orders(cur, report, data, save):
+    if not exists(cur, "core.products"):
+        raise RuntimeError("the new tables are not saved yet - open /newdb/run first")
+    apply_migrations(cur, report)                                 # db_v2/003: Shopify order no + packing slip
+    customers, orders, lines = data[AT_CUSTOMERS], data[AT_ORDERS], data[AT_LINES]
+    cur.execute("SELECT code FROM core.channels")
+    channels = {r[0] for r in cur.fetchall()}
+
+    def channel(v, problems, what):
+        v = text(first(v))
+        if not v:
+            return None
+        c = CHANNEL_MAP.get(plain(v)) or (plain(v) if plain(v) in channels else None)
+        if not c:
+            problems.setdefault(v, []).append(what)
+        return c
+
+    # ---- customers -> crm.customers (+ Amazon / Trendyol / Shopify ids -> crm.customer_identities)
+    cr = report["customers"] = {}
+    cur.execute("SELECT airtable_id, phone_e164 FROM crm.customers WHERE phone_e164 IS NOT NULL")
+    phone_owner = {p: a for a, p in cur.fetchall()}
+    unknown_channel, bad_phone, same_phone, crow, idents = {}, [], [], [], []
+    for rid, created, f in customers:
+        name = text(f.get("Customer Name"))
+        phone = phone_e164(f.get("Whatsapp number"))
+        if f.get("Whatsapp number") and not phone:
+            bad_phone.append(f"{name}: '{first(f.get('Whatsapp number'))}'")
+        if phone and phone_owner.get(phone, rid) != rid:          # the design allows one customer per WhatsApp no
+            same_phone.append(f"{name} ({rid}): {phone} already belongs to {phone_owner[phone]} - kept without it")
+            phone = None
+        if phone:
+            phone_owner[phone] = rid
+        tags = pick(f, CUST_TAGS)
+        tags = [text(t) for t in (tags if isinstance(tags, list) else str(tags or "").split(",")) if text(t)]
+        crow.append((name, phone, phone_e164(pick(f, CUST_PHONE2)), text(f.get("Mail id")),
+                     text(f.get("Address")),
+                     channel(f.get("Acquired sales channel"), unknown_channel, name or rid),
+                     tags, int(amount(pick(f, CUST_POINTS)) or 0), rid, at_time(created) or "now"))
+        for field, ch in (("Amazon Id", "amazon_ae"), ("Trendyol Id", "trendyol")):
+            if text(first(f.get(field))):
+                idents.append((rid, ch, text(first(f.get(field)))))
+        if text(first(pick(f, CUST_SHOPIFY_ID))):
+            idents.append((rid, "web_uae", text(first(pick(f, CUST_SHOPIFY_ID)))))
+    got = psycopg2.extras.execute_values(cur, """
+        INSERT INTO crm.customers (name, phone_e164, phone2_e164, email, address_line, acquired_channel, tags,
+                                   loyalty_points, airtable_id, created_at, created_by)
+        VALUES %s
+        ON CONFLICT (airtable_id) DO UPDATE SET
+          name = EXCLUDED.name, phone_e164 = EXCLUDED.phone_e164, phone2_e164 = EXCLUDED.phone2_e164,
+          email = EXCLUDED.email, address_line = EXCLUDED.address_line,
+          acquired_channel = EXCLUDED.acquired_channel, tags = EXCLUDED.tags,
+          loyalty_points = EXCLUDED.loyalty_points
+        RETURNING airtable_id, id""", crow,
+        template="(%s, %s, %s, %s, %s, %s, %s::text[], %s, %s, %s::timestamptz, 'import')", fetch=True)
+    cust_id = dict(got)
+    idents = [(cust_id[r], ch, ext) for r, ch, ext in idents]
+    if idents:
+        got = psycopg2.extras.execute_values(cur, """
+            INSERT INTO crm.customer_identities (customer_id, channel_code, external_id) VALUES %s
+            ON CONFLICT (channel_code, external_id) DO NOTHING RETURNING 1""", idents, fetch=True)
+    cr.update({"airtable_customers": len(customers), "copied_or_updated": len(crow),
+               "platform_ids_saved": len(got) if idents else 0,
+               "platform_ids_already_used_by_another_customer": len(idents) - (len(got) if idents else 0),
+               "whatsapp_number_not_readable": len(bad_phone), "examples_not_readable": example(bad_phone, 20),
+               "same_whatsapp_number_as_another_customer": len(same_phone),
+               "examples_same_number": example(same_phone, 20),
+               "unknown_acquired_channel": {k: len(v) for k, v in unknown_channel.items()},
+               "airtable_fields_not_copied": unused_fields(customers, [
+                   "Customer Name", "Whatsapp number", "Mail id", "Address", "Acquired sales channel", "Amazon Id",
+                   "Trendyol Id"] + CUST_PHONE2 + CUST_TAGS + CUST_POINTS + CUST_SHOPIFY_ID)})
+
+    # ---- order lines grouped by order (Airtable link "Order", else the order's channel order id)
+    order_by_ext = {}
+    for rid, _, f in orders:
+        if text(f.get("Order ID")):
+            order_by_ext.setdefault(text(f.get("Order ID")), rid)
+    lines_of, orphan_lines = {}, []
+    for rid, created, f in lines:
+        o = first(f.get("Order")) or first(f.get("Orders")) or order_by_ext.get(text(f.get("Order ID")) or "")
+        if o:
+            lines_of.setdefault(o, []).append((rid, f))
+        else:
+            orphan_lines.append(f"{rid}: {text(f.get('Code')) or ''}")
+
+    # ---- orders -> sales.orders
+    orr = report["orders"] = {}
+    cur.execute("SELECT airtable_id, packing_slip_url FROM sales.orders WHERE airtable_id IS NOT NULL")
+    old_slip = dict(cur.fetchall())
+    cur.execute("""SELECT channel_code, external_order_id, airtable_id FROM sales.orders
+                   WHERE external_order_id IS NOT NULL""")
+    ext_owner = {(c, e): a for c, e, a in cur.fetchall()}
+    unknown_channel, unknown_pay, unknown_ship, skipped, dup_ext = {}, {}, {}, [], []
+    no_date, slips_new, slips_failed, slips_kept, extra_files = 0, 0, [], 0, 0
+    orow, pay_refs = [], {}
+    for rid, created, f in orders:
+        label = f"{f.get('Order #') or ''} {text(f.get('Order ID')) or rid}".strip()
+        my_lines = lines_of.get(rid, [])
+        ch = channel(f.get("Sales Channel") or (my_lines and my_lines[0][1].get("Sales Channel")),
+                     unknown_channel, label)
+        if not ch:
+            skipped.append(f"{label}: sales channel '{text(first(f.get('Sales Channel'))) or 'empty'}' unknown")
+            continue
+        ext = text(f.get("Order ID"))
+        if ext and ext_owner.get((ch, ext), rid) != rid:
+            dup_ext.append(f"{label}: same {ch} order id as Airtable order {ext_owner[(ch, ext)]} - kept without it")
+            ext = None
+        if ext:
+            ext_owner[(ch, ext)] = rid
+        when = at_time(f.get("Order Date")) or (my_lines and at_time(my_lines[0][1].get("Order Date")))
+        if not when:
+            no_date += 1
+            when = at_time(created)
+        pay_txt, ship_txt = text(first(f.get("Payment Status"))), text(first(f.get("Shipping Status")))
+        pay = PAYMENT_MAP.get(plain(pay_txt)) if pay_txt else "pending"
+        if not pay:
+            unknown_pay[pay_txt] = unknown_pay.get(pay_txt, 0) + 1
+            pay = "pending"
+        ship = SHIPPING_MAP.get(plain(ship_txt)) if ship_txt else "unfulfilled"
+        if not ship:
+            unknown_ship[ship_txt] = unknown_ship.get(ship_txt, 0) + 1
+            ship = "unfulfilled"
+        subtotal = sum(amount(lf.get("Sub Total")) or 0 for _, lf in my_lines)
+        shipping = sum(amount(lf.get("Shipping charge")) or 0 for _, lf in my_lines)
+        tax = sum(amount(lf.get("Tax Amount")) or 0 for _, lf in my_lines)
+        total = amount(f.get("Total Order Amount"))
+        slip = old_slip.get(rid)
+        files = f.get("Order Packing Slip") or []
+        if isinstance(files, list) and files and isinstance(files[0], dict):
+            extra_files += len(files) - 1
+            if slip:
+                slips_kept += 1
+            elif not save:
+                slips_new += 1                                    # TEST: counted, not uploaded
+            else:
+                try:
+                    slip = upload_packing_slip(rid, files[0])
+                    slips_new += 1
+                except Exception as ex:
+                    slips_failed.append(f"{label}: {str(ex)[:150]}")
+        ref = text(first(pick(f, ORDER_PAY_REF)))
+        if ref:
+            pay_refs[rid] = ref
+        cust = cust_id.get(first(f.get("Customer")) or "") or cust_id.get(
+            first(my_lines and my_lines[0][1].get("Customer")) or "")
+        orow.append((ch, ext, text(f.get("Order #")), text(first(f.get("Shopify order id"))), cust, when,
+                     round(subtotal, 2), round(shipping, 2), round(tax, 2),
+                     total if total is not None else round(subtotal + shipping, 2), pay,
+                     text(first(pick(f, ORDER_PAY_MODE))), ship, at_date(f.get("Ship By")),
+                     text(first(pick(f, ORDER_COURIER))), text(first(pick(f, ORDER_TRACKING))), slip, rid,
+                     psycopg2.extras.Json({"order": f, "lines": [lf for _, lf in my_lines]},
+                                          dumps=lambda o: json.dumps(o, default=str))))
+    got = psycopg2.extras.execute_values(cur, """
+        INSERT INTO sales.orders (channel_code, external_order_id, order_number, shopify_order_no, customer_id,
+                                  order_date, subtotal, shipping_charged, tax, total, payment_status, payment_mode,
+                                  fulfillment_status, ship_by, courier, tracking_number, packing_slip_url,
+                                  airtable_id, raw)
+        VALUES %s
+        ON CONFLICT (airtable_id) DO UPDATE SET
+          channel_code = EXCLUDED.channel_code, external_order_id = EXCLUDED.external_order_id,
+          order_number = EXCLUDED.order_number, shopify_order_no = EXCLUDED.shopify_order_no,
+          customer_id = EXCLUDED.customer_id, order_date = EXCLUDED.order_date, subtotal = EXCLUDED.subtotal,
+          shipping_charged = EXCLUDED.shipping_charged, tax = EXCLUDED.tax, total = EXCLUDED.total,
+          payment_status = EXCLUDED.payment_status, payment_mode = EXCLUDED.payment_mode,
+          fulfillment_status = EXCLUDED.fulfillment_status, ship_by = EXCLUDED.ship_by,
+          courier = EXCLUDED.courier, tracking_number = EXCLUDED.tracking_number,
+          packing_slip_url = EXCLUDED.packing_slip_url, raw = EXCLUDED.raw
+        RETURNING airtable_id, id""", orow,
+        template="(%s, %s, %s, %s, %s, %s::timestamptz, %s, %s, %s, %s, %s, %s, %s, %s::date, %s, %s, %s, %s, %s)",
+        fetch=True) if orow else []
+    order_id = dict(got)
+
+    # ---- lines -> sales.order_lines, line charges -> sales.order_charges (replaced on every copy)
+    cur.execute("SELECT airtable_id, id FROM core.products WHERE airtable_id IS NOT NULL")
+    prod = dict(cur.fetchall())
+    cur.execute("SELECT legacy_id, id FROM core.products WHERE legacy_id IS NOT NULL")
+    for a, i in cur.fetchall():
+        prod.setdefault(a, i)
+    ids = list(order_id.values())
+    cur.execute("DELETE FROM sales.order_lines WHERE order_id = ANY(%s)", (ids,))
+    cur.execute("DELETE FROM sales.order_charges WHERE order_id = ANY(%s) AND note = %s", (ids, CHARGE_NOTE))
+    lrow, crow2, no_product, qty_fixed, lines_of_skipped = [], [], 0, 0, 0
+    for o_rid, my_lines in lines_of.items():
+        oid = order_id.get(o_rid)
+        if not oid:
+            lines_of_skipped += len(my_lines)
+            continue
+        charges = {}
+        for rid, f in my_lines:
+            p = prod.get(first(f.get("Product")) or "")
+            if first(f.get("Product")) and not p:
+                no_product += 1
+            q = amount(f.get("Qty"))
+            if not q or q <= 0:
+                qty_fixed += 1
+                q = 1
+            q = int(q)
+            sub = amount(f.get("Sub Total"))
+            rate = amount(f.get("Rate"))
+            rate = rate if rate is not None else (round(sub / q, 2) if sub is not None else 0)
+            title = (text(first(f.get("Product Name (from Product)"))) or text(f.get("Amazon Product Name"))
+                     or text(f.get("Trendyol Product Name")) or text(f.get("Code")) or "(no product name)")
+            lrow.append((oid, p, text(first(f.get("SKU (from Product)"))), title, q, rate,
+                         amount(f.get("Tax Amount")) or 0, sub if sub is not None else round(rate * q, 2)))
+            for field, typ in CHARGE_FIELDS:
+                charges[typ] = charges.get(typ, 0) + (amount(f.get(field)) or 0)
+        crow2.extend((oid, typ, round(v, 2), CHARGE_NOTE) for typ, v in charges.items() if v > 0)
+    if lrow:
+        psycopg2.extras.execute_values(cur, """
+            INSERT INTO sales.order_lines (order_id, product_id, sku, title, qty, unit_price, tax, line_total)
+            VALUES %s""", lrow)
+    if crow2:
+        psycopg2.extras.execute_values(cur, """
+            INSERT INTO sales.order_charges (order_id, type, amount, note) VALUES %s""", crow2)
+
+    # ---- Payment Reference -> sales.payments (replaced on every copy, only the rows this copy made)
+    cur.execute("DELETE FROM sales.payments WHERE order_id = ANY(%s) AND created_by = %s", (ids, PAYMENT_BY))
+    prow = [(order_id[r], ref) for r, ref in pay_refs.items() if r in order_id]
+    if prow:
+        psycopg2.extras.execute_values(cur, """
+            INSERT INTO sales.payments (order_id, method, amount, paid_at, reference, created_by)
+            SELECT o.id, COALESCE(o.payment_mode, 'unknown'), o.total, o.order_date, v.ref, v.who
+              FROM (VALUES %s) v(oid, ref, who) JOIN sales.orders o ON o.id = v.oid""",
+            [(oid, ref, PAYMENT_BY) for oid, ref in prow])
+
+    # ---- customer totals from their orders (cancelled / voided orders not counted)
+    cur.execute("""
+        UPDATE crm.customers c SET first_order_at = s.first_at, last_order_at = s.last_at,
+               orders_count = s.n, total_spent = s.spent
+          FROM (SELECT customer_id, min(order_date) first_at, max(order_date) last_at, count(*) n,
+                       COALESCE(sum(total), 0) spent
+                  FROM sales.orders
+                 WHERE customer_id IS NOT NULL AND payment_status <> 'voided' AND fulfillment_status <> 'cancelled'
+                 GROUP BY customer_id) s
+         WHERE c.id = s.customer_id""")
+    orr.update({"airtable_orders": len(orders), "copied_or_updated": len(order_id), "not_copied": len(skipped),
+                "not_copied_examples": example(skipped, 20),
+                "orders_without_customer": sum(1 for r in orow if r[4] is None),
+                "orders_without_order_date_used_airtable_created_time": no_date,
+                "same_channel_order_id_twice": len(dup_ext), "same_order_id_examples": example(dup_ext, 20),
+                "unknown_sales_channel": {k: len(v) for k, v in unknown_channel.items()},
+                "unknown_payment_status_saved_as_pending": unknown_pay,
+                "unknown_shipping_status_saved_as_unfulfilled": unknown_ship,
+                "packing_slips": {("would be copied to Cloudinary on /run" if not save else "copied to Cloudinary"):
+                                  slips_new, "already_copied_before": slips_kept, "failed": len(slips_failed),
+                                  "failed_examples": example(slips_failed, 20),
+                                  "orders_with_more_than_one_file_only_first_kept": extra_files},
+                "payment_references_saved": len(prow),
+                "airtable_fields_not_copied": unused_fields(orders, [
+                    "Order #", "Order ID", "Shopify order id", "Customer", "Order Date", "Sales Channel",
+                    "Payment Status", "Shipping Status", "Ship By", "Total Order Amount", "Order Packing Slip",
+                    "Order Line items"] + ORDER_PAY_MODE + ORDER_COURIER + ORDER_TRACKING + ORDER_PAY_REF)})
+    report["order_lines"] = {
+        "airtable_lines": len(lines), "copied": len(lrow), "charges_saved": len(crow2),
+        "lines_without_order": len(orphan_lines), "lines_without_order_examples": example(orphan_lines, 10),
+        "lines_of_orders_not_copied": lines_of_skipped,
+        "product_not_in_new_tables": no_product, "qty_empty_or_0_saved_as_1": qty_fixed,
+        "airtable_fields_not_copied": unused_fields(lines, [
+            "Order", "Orders", "Order ID", "Product", "SKU (from Product)", "Product Name (from Product)",
+            "Amazon Product Name", "Trendyol Product Name", "Code", "Qty", "Rate", "Sub Total", "Tax Amount",
+            "Shipping charge", "Sales Channel", "Order Date", "Customer"] + [c for c, _ in CHARGE_FIELDS])}
+    log(f"[NEWDB-ORDERS] {len(crow)} customers, {len(order_id)} orders, {len(lrow)} lines")
+
+
+@newdb_bp.route("/newdb-orders/test")
+def newdb_orders_test():
+    """CRM step 1: Airtable Customers + Orders + Order line items -> new tables, then undone (nothing saved)."""
+    return start(save=False, kind="orders")
+
+
+@newdb_bp.route("/newdb-orders/run")
+def newdb_orders_run():
+    """CRM step 1, saved (packing slips copied to Cloudinary). Safe to repeat: rows updated, never doubled."""
+    return start(save=True, kind="orders")
+
+
 @newdb_bp.route("/newdb-sync/run")
 def newdb_sync_run():
     """Copy the changed shop-list rows NOW (the same thing the automatic check does every SYNC_MINUTES)."""
@@ -2516,7 +2961,8 @@ def newdb_status():
     try:
         conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")
         cur = conn.cursor()
-        for label, job_name in (("last_logins", JOB_NAMES["users"]),
+        for label, job_name in (("last_orders", JOB_NAMES["orders"]),
+                                ("last_logins", JOB_NAMES["users"]),
                                 ("last_extractor", JOB_NAMES["extractor"]),
                                 ("last_item_master", JOB_NAMES["items"]),
                                 ("last_bundles", JOB_NAMES["bundles"]),
