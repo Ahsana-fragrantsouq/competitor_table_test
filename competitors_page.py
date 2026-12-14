@@ -2089,7 +2089,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
   {% for u in users %}
   <div class="urow2 {{ 'off' if not u.active else '' }}">
     <div class="uname"><b>{{ u.username }}</b>{% if u.username == me %} <span class="you">you</span>{% endif %}
-      {% if u.main %}<span class="role admin" title="Main admin - protected, cannot be changed by other users">Main admin</span>{% else %}<span class="role {{ 'admin' if u.role in ('admin', 'main_admin') else 'user' }}">{{ role_names.get(u.role, u.role|capitalize) }}</span>{% endif %}{% if not u.active %} <span class="dis">Disabled</span>{% endif %}{% if u.locked %} <span class="dis" title="Too many wrong passwords. Change password or wait to unlock.">Locked {{ u.locked }} min</span>{% endif %}
+      {% if u.main %}<span class="role admin" title="Super admin - protected, cannot be changed by other users">Super admin</span>{% else %}<span class="role {{ 'admin' if u.role in ('admin', 'main_admin') else 'user' }}">{{ role_names.get(u.role, u.role|capitalize) }}</span>{% endif %}{% if not u.active %} <span class="dis">Disabled</span>{% endif %}{% if u.locked %} <span class="dis" title="Too many wrong passwords. Change password or wait to unlock.">Locked {{ u.locked }} min</span>{% endif %}
       <div class="umeta">{% if u.fixed %}Set in Render (USERS) - change it there
         {% else %}Added by {{ u.created_by or '-' }}{% if u.created_at %} on {{ u.created_at.strftime('%d %b %Y') }}{% endif %}
         · Last login {{ u.last_login.strftime('%d %b %Y, %H:%M') if u.last_login else 'never' }}{% endif %}</div>
@@ -2231,7 +2231,7 @@ def settings_page(key=None):
                                   nav_css=NAV_CSS, option=option, options=SETTINGS_OPTIONS, brands=brands, q=q, auto_set=auto_set,
                                   discount_box=discount_box, error=request.args.get("error"),   # error = Users page messages
                                   daily=daily, users=users, admin=is_admin(), roles=roles, roles_box=roles_box,
-                                  role_names={**dict(roles), "main_admin": "Main admin"},
+                                  role_names={**dict(roles), "main_admin": "Super admin"},   # 2026-12-14, user: "instead of main admin change to super admin"
                                   shop_keys={x["label"]: x["key"] for x in SOURCES},   # "N new" links
                                   me=g.get("user"), msg=request.args.get("msg"),
                                   min_pw=MIN_PASSWORD, title=option[1] if option else "Settings")

@@ -562,7 +562,7 @@ def editable(name, action="change"):
     The main admin can only change its own password - nothing else, by nobody."""
     if name == MAIN_ADMIN and not (action == "password" and g.user == MAIN_ADMIN):
         auth_log(f"[USERS] Refused: {g.user} tried to {action} the main admin '{MAIN_ADMIN}'")
-        return f"'{name}' is the main admin and cannot be changed by other users."
+        return f"'{name}' is the super admin and cannot be changed by other users."
     if not db_user(name):
         return f"User '{name}' not found."
     return None

@@ -9,7 +9,8 @@ Each user gets ONE role on Settings -> User management. Every page and button ch
 auth.can("...") - which button needs which permission is listed on the page (PERMISSION_HELP below).
 
 Rules:
-  - Main admin: always everything, cannot be changed or removed (only the main admin user has it).
+  - Super admin (code main_admin; renamed from "Main admin" 2026-12-14, user: "instead of main admin change to
+    super admin"): always everything, cannot be changed or removed (only the main admin user has it).
   - You cannot take "Manage users" away from your own role (you would lock yourself out).
   - A role that users still have cannot be removed (give them another role first). Main admin, Admin and User
     are never removed (User is the role a new user starts with).
@@ -114,7 +115,7 @@ ROLES_HTML = """
       {% endfor %}
     </div>
     {% endif %}{% endfor %}
-    {% if r.fixed %}<p class="hint">Main admin always has everything and cannot be changed.</p>
+    {% if r.fixed %}<p class="hint">Super admin always has everything and cannot be changed.</p>
     {% elif moved %}
     <div class="ract"><button type="submit" class="save">Save</button>
       {% if r.code not in ('admin', 'user') %}
@@ -213,7 +214,7 @@ def roles_save():
         if (err := guard(cur)):
             return back(error=err)
         if code == FIXED_ROLE:
-            return back(error="Main admin always has everything and cannot be changed.")
+            return back(error="Super admin always has everything and cannot be changed.")
         cur.execute("SELECT name FROM ops.roles WHERE code = %s", (code,))
         row = cur.fetchone()
         if not row:
@@ -248,7 +249,7 @@ def roles_delete():
         if (err := guard(cur)):
             return back(error=err)
         if code in (FIXED_ROLE, "admin", "user"):             # User = the role new users start with
-            return back(error="Main admin, Admin and User cannot be removed (their ticks can be changed).")
+            return back(error="Super admin, Admin and User cannot be removed (their ticks can be changed).")
         cur.execute("SELECT name FROM ops.roles WHERE code = %s", (code,))
         row = cur.fetchone()
         if not row:

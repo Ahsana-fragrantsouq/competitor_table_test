@@ -2160,6 +2160,8 @@ def move_logins(cur, report):
     missing = [c for c in auth.ALL_PERMISSIONS if c not in have]
     if missing:
         raise RuntimeError(f"ops.permissions is missing {missing} - run /newdb/run first")
+    # 2026-12-14 (user: "instead of main admin change to super admin"): role main_admin is shown as "Super admin"
+    cur.execute("UPDATE ops.roles SET name = 'Super admin' WHERE code = 'main_admin'")
     ticks = {"main_admin": sorted(have), "admin": sorted(have), "user": sorted(auth.USER_TODAY)}
     for role, perms in ticks.items():
         cur.execute("DELETE FROM ops.role_permissions WHERE role_code = %s", (role,))
