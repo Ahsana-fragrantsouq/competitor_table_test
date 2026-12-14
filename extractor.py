@@ -44,6 +44,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from datetime import datetime, timezone
 from functools import wraps
 
@@ -176,6 +177,12 @@ class Options:
         v = text(v)
         return self.map.get(("type", v.lower()), v) if v else None
 
+    def known_concentration(self, v):
+        """The Item Master Type for what the photo says (EDP, EDT, Parfum ...), or None when it is empty or not one
+        of the Item Master choices (e.g. "Cologne Concentree") - then the catalog check does not use it."""
+        v = text(v)
+        return self.map.get(("type", v.lower())) if v else None
+
     def gender(self, v):
         v = text(v)
         if not v:
@@ -236,28 +243,71 @@ def _norm_size(v):
     return (v or "").replace(" ", "").lower()
 
 
-def find_match(cur, brand, name, size, condition=None):
-    """Same check as the old app (brand + perfume name + size, tester picked by condition), now against
-    core.products. A brand prefix inside perfume_name is ignored ('Afnan 9pm' = '9pm' for brand Afnan).
-    Returns (product id, sku, product name) or (None, None, None)."""
+def _key(v):
+    """Letters and digits only, small letters, accents removed: "Angels' Share" = "Angels Share",
+    "Delina La Rosée" = "Delina La Rosee", "Moonlight" = "Moon Light", "Kologne, Shield" = "Kologne Shield"."""
+    v = unicodedata.normalize("NFKD", v or "")
+    v = "".join(ch for ch in v if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]", "", v.lower())
+
+
+def _name_key(name, brand_words):
+    """Perfume name for the catalog check: words of the brand at the START are left out (at least one word stays),
+    so "De Marly Pegasus" (brand Parfums de Marly) = "Pegasus" and "Afnan 9pm" (brand Afnan) = "9pm"."""
+    words = (name or "").split()
+    while len(words) > 1 and _key(words[0]) in brand_words:
+        words = words[1:]
+    return _key(" ".join(words))
+
+
+# Same concentration written in different ways in our catalog / by the AI (compared with _key)
+SAME_CONCENTRATION = {"eaudeparfum": "edp", "eaudetoilette": "edt", "eaudecologne": "edc", "cologne": "edc",
+                      "cologn": "edc", "extrait": "extraitdeparfum", "parfumextrait": "extraitdeparfum"}
+
+
+def _conc_key(v):
+    k = _key(v)
+    return SAME_CONCENTRATION.get(k, k)
+
+
+def find_match(cur, brand, name, size, condition=None, concentration=None):
+    """Brand + perfume name + size (+ concentration), tester picked by condition, against core.products.
+    Returns (product id, sku, product name) or (None, None, None).
+    TEST SITE (2026-12-14, user: "fix H3 and H4 in the extractor matching"):
+      H4: names are compared on letters and digits only (apostrophes, commas, spaces, accents and the brand's own
+          words at the start ignored), so "Angels' Share" finds our "Angels Share".
+      H3: concentration counts too. `concentration` = the Item Master Type the photo shows (EDP / EDT / Parfum ...,
+          None when not known). Known: only products with that concentration (or with none in our catalog) match,
+          so an EDT photo is never linked to our EDP SKU. Not known: when our products with this name + size have
+          different concentrations, nothing is picked (it would be a guess)."""
     if not brand or not name or not size:
         return None, None, None
     brand_id, brand_name = brand_of(cur, brand)
     if not brand_id:
         return None, None, None
-    cur.execute("""SELECT id, sku, product_name, perfume_name, size_label, is_tester FROM core.products
+    cur.execute("""SELECT id, sku, product_name, perfume_name, size_label, is_tester, concentration FROM core.products
                    WHERE brand_id = %s AND status <> 'deleted'""", (brand_id,))
-    target, hits = _norm(name), []
-    for pid, sku, pname, perfume, size_label, tester in cur.fetchall():
-        p = (perfume or "").strip()
-        for b in {brand_name or "", brand or ""}:
-            if b and _norm(p).startswith(_norm(b) + " "):
-                p = p[len(b.strip()) + 1:].strip()
-                break
-        if _norm(p) == target and _norm_size(size_label) == _norm_size(size):
+    brand_words = {_key(w) for b in (brand_name, brand) for w in (b or "").split()} - {""}
+    target, hits = _name_key(name, brand_words), []
+    if not target:
+        return None, None, None
+    for pid, sku, pname, perfume, size_label, tester, conc in cur.fetchall():
+        if _name_key(perfume, brand_words) == target and _norm_size(size_label) == _norm_size(size):
             is_tester = bool(tester) or (sku or "").upper().endswith("T") or "tester" in (pname or "").lower()
-            hits.append((pid, sku, pname, is_tester))
+            hits.append((pid, sku, pname, is_tester, _conc_key(conc)))
     if not hits:
+        return None, None, None
+    wanted = _conc_key(concentration)
+    if wanted:
+        same = [h for h in hits if h[4] == wanted] or [h for h in hits if not h[4]]
+        if not same:
+            log(f"[EXTRACTOR] Not linked: {brand} {name} {size} is {concentration} in the photo, "
+                f"our products with this name + size are {sorted({h[1] for h in hits})} (other concentration)")
+            return None, None, None
+        hits = same
+    elif len({h[4] for h in hits if h[4]}) > 1:
+        log(f"[EXTRACTOR] Not linked: {brand} {name} {size} - concentration not known and our products "
+            f"{sorted({h[1] for h in hits})} have different ones")
         return None, None, None
     wants_tester = _norm(condition) == "tester"
     chosen = next((h for h in hits if h[3] == wants_tester), hits[0])
@@ -729,7 +779,8 @@ def record():
                 continue
             f = clean_fields(cur, opts, corrected)
             pid, sku, _ = find_match(cur, corrected.get("brand"), corrected.get("name"), corrected.get("size"),
-                                     corrected.get("condition"))
+                                     corrected.get("condition"),
+                                     opts.known_concentration(corrected.get("concentration")))   # H3 (2026-12-14)
             cur.execute("""UPDATE extractor.items SET brand_text = %s, brand_id = %s, name = %s, size_label = %s,
                                   size_ml = %s, concentration = %s, gender = %s, condition = %s,
                                   matched_product_id = %s, match_status = %s,
