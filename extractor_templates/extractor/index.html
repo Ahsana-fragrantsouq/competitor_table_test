@@ -30,6 +30,10 @@
   td input[type="text"]:hover { border-color: #ccc; }
   td input[type="text"]:focus { border-color: #111; background: #fff; outline: none; }
   td input[type="text"].edited { background: #fff8e1; }
+  /* Brand: text box + small arrow that opens the list of our brands */
+  .brand-cell { display: flex; align-items: center; gap: 2px; }
+  .brand-cell input[type="text"] { flex: 1; min-width: 0; }
+  .brand-cell select { flex: 0 0 22px; width: 22px; height: 26px; padding: 0; border: 1px solid #ccc; border-radius: 4px; cursor: pointer; }
   td.checkbox-cell { text-align: center; width: 30px; }
   tr.row-saved { background: #f0fdf4; }
   tr.row-saved td.checkbox-cell::after { content: "✓"; color: #1a7a1a; font-size: 11px; display: block; }
@@ -131,7 +135,28 @@ let selectedFiles = [];   // every photo waiting to be extracted
   } catch (err) { /* autocomplete is optional */ }
 })();
 
-// Concentration / Gender / Condition autocomplete lists
+// TEST SITE (2026-12-15, user: "add Option for selecting brand from list instead of typing"):
+// the arrow next to the Brand box opens the list of all our brands; the box can still be typed in.
+let brandOptions = "";   // <option>s of the brand list (empty until loaded)
+function fillBrandList(select) {
+  select.innerHTML = '<option value="">Select a brand</option>' + brandOptions;
+  select.hidden = !brandOptions;
+}
+resultsEl.addEventListener("focusin", (e) => {          // list opens at the brand that is in the box now
+  if (!e.target.classList.contains("brand-pick")) return;
+  const now = e.target.previousElementSibling.value.trim().toLowerCase();
+  const hit = Array.from(e.target.options).find(o => o.value.toLowerCase() === now);
+  e.target.value = hit ? hit.value : "";
+});
+resultsEl.addEventListener("change", (e) => {           // brand chosen -> into the Brand box
+  if (!e.target.classList.contains("brand-pick") || !e.target.value) return;
+  const box = e.target.previousElementSibling;
+  console.log(`[brand] "${box.value}" -> "${e.target.value}" (from the list)`);
+  box.value = e.target.value;
+  box.dispatchEvent(new Event("input", { bubbles: true }));   // same as typing: marks edited, Save button
+});
+
+// Concentration / Gender / Condition autocomplete lists + brand list
 (async () => {
   try {
     const res = await fetch("/extractor/api/field-options");
@@ -141,6 +166,9 @@ let selectedFiles = [];   // every photo waiting to be extracted
       document.getElementById(`${f}Options`).innerHTML = (options[f] || [])
         .map(val => `<option value="${escapeHtml(val)}"></option>`).join("");
     });
+    brandOptions = (options.brand || [])
+      .map(val => `<option value="${escapeHtml(val)}">${escapeHtml(val)}</option>`).join("");
+    resultsEl.querySelectorAll(".brand-pick").forEach(fillBrandList);   // results already on screen
   } catch (err) { /* optional */ }
 })();
 
@@ -253,7 +281,10 @@ function renderTable(batch) {
     FIELDS.forEach(f => {
       const val = item[f] ?? "";
       const listAttr = AUTOCOMPLETE_FIELDS.includes(f) ? ` list="${f}Options"` : "";
-      html += `<td><input type="text" class="field-input" data-field="${f}" value="${escapeHtml(val)}" title="${escapeHtml(val)}"${listAttr}></td>`;
+      const box = `<input type="text" class="field-input" data-field="${f}" value="${escapeHtml(val)}" title="${escapeHtml(val)}"${listAttr}>`;
+      html += f === "brand"
+        ? `<td><div class="brand-cell">${box}<select class="brand-pick" title="Select a brand from the list" aria-label="Select a brand from the list"></select></div></td>`
+        : `<td>${box}</td>`;
     });
     html += `<td class="confidence-${item.confidence ?? ''}">${item.confidence ?? "-"}</td></tr>`;
   });
@@ -268,6 +299,8 @@ function renderTable(batch) {
     <div class="recordStatus" style="margin-top:14px;font-size:14px;color:#666;"></div>`;
   body.innerHTML = html;
   body.querySelectorAll(".selectAllBtn, .deselectAllBtn").forEach(b => b.classList.add("secondary"));
+
+  body.querySelectorAll(".brand-pick").forEach(fillBrandList);
 
   const refresh = () => refreshSaveButtonState(batch);
 
