@@ -7,8 +7,8 @@ order date, shipping date, order packing slip, payment status, shipping status, 
 
 Shows the orders copied from Airtable by /newdb-orders/run (newdb.py SECTION 3m). Design tables: sales.orders,
 sales.order_lines, sales.payments (payment reference), crm.customers. Newest order first, search + 3 filters.
-Packing slip: taken off the page 2026-12-15 (user: "remove packing slip from orders"); the links stay saved in
-sales.orders.packing_slip_url.
+Packing slip: taken off the page 2026-12-15 (user: "remove packing slip from orders"); the files are deleted too
+(newdb.py delete_packing_slips).
 Nothing can be changed here except the payment reference (Airtable has none filled in, so it is typed here).
 Copying from Airtable again keeps the payment references typed here.
 

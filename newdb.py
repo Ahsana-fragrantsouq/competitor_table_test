@@ -58,8 +58,8 @@ Links (open in the browser, ?secret=RUN_SECRET):
   /newdb-airtable/test?secret=...   CRM step 1: READS Airtable only and lists the fields (type + 3 examples) of the
                                     Orders / Order line items / Customers / Lead tables. &tables=A,B = only those.
   /newdb-orders/test?secret=...     CRM step 1: Airtable Customers + Orders + Order line items -> crm.customers,
-                                    sales.orders / order_lines / order_charges, then undone (packing slips only counted)
-  /newdb-orders/run?secret=...      same, SAVED; packing slip PDFs copied to Cloudinary. Safe to repeat.
+                                    sales.orders / order_lines / order_charges, then undone
+  /newdb-orders/run?secret=...      same, SAVED. Safe to repeat. Deletes the packing slip PDFs copied earlier.
   /newdb-sync/run?secret=...   copies the shop-list rows changed since the last check, now. The website also does
                                this by itself every 15 minutes (SECTION 3d; Render env NEWDB_SYNC=off stops it).
 
@@ -2510,8 +2510,8 @@ def newdb_airtable_test():
 # channel ... take all the datas from airtable"). Airtable is only READ. Choices made by the user (2026-12-11):
 #   - Airtable Customers are copied in the same job (orders point at a customer); the Customers PAGE is step 2
 #   - Shopify order no + packing slip: 2 extra columns (db_v2/003_order_extras.sql)
-#   - packing slip PDFs are copied to Cloudinary (Airtable file links stop working after a few hours);
-#     on /test nothing is uploaded, the report only counts them
+#   - packing slips: were copied to Cloudinary; 2026-12-15 (user: "delete the packing slip files and stop copying new
+#     ones"): not copied any more, /run deletes the copied files and clears their links (Airtable keeps the originals)
 #   - payment reference: first thought not in Airtable; the user's screenshot (2026-12-11) shows Orders field
 #     "Payment Reference" -> copied into sales.payments (design place): one row per order that has one,
 #     method = payment mode (or 'unknown'), amount = order total, paid at = order date
@@ -2644,29 +2644,45 @@ def amount(v):
         return None
 
 
-def upload_packing_slip(rec_id, att):
-    """Airtable PDF -> Cloudinary (folder packing_slips, name = Airtable order id). Returns the lasting link."""
+def delete_packing_slip(url):
+    """2026-12-15 (user: "delete the packing slip files and stop copying new ones"): delete one copied PDF from
+    Cloudinary, found by the link we saved. Only files in the folder packing_slips. The original stays in Airtable."""
     import hashlib
+    from urllib.parse import unquote
     import requests
     cloud, key, secret = (os.environ.get(k) for k in ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY",
                                                        "CLOUDINARY_API_SECRET"))
     if not (cloud and key and secret):
         raise RuntimeError("Cloudinary is not set up (CLOUDINARY_* in Render -> Environment)")
-    pdf = requests.get(att["url"], timeout=60)
-    pdf.raise_for_status()
-    folder, ts = "packing_slips", str(int(time.time()))
-    ext = os.path.splitext(att.get("filename") or "")[1] or ".pdf"
-    public_id = rec_id + ext
-    sig = hashlib.sha1(f"folder={folder}&public_id={public_id}&timestamp={ts}{secret}".encode()).hexdigest()
-    # "raw" = kept as the file it is. Cloudinary opens PDFs (image or raw) only when its setting Security ->
-    # "Allow delivery of PDF and ZIP files" is on; without it the link answers 401 (seen 2026-12-15)
-    r = requests.post(f"https://api.cloudinary.com/v1_1/{cloud}/raw/upload",
-                      data={"api_key": key, "timestamp": ts, "folder": folder, "public_id": public_id,
-                            "signature": sig},
-                      files={"file": (att.get("filename") or public_id, pdf.content,
-                                      att.get("type") or "application/pdf")}, timeout=120)
+    m = re.fullmatch(r"https://res\.cloudinary\.com/([^/]+)/raw/upload/(?:v\d+/)?(packing_slips/[^/?#]+)", url)
+    if not m or m.group(1) != cloud:
+        raise RuntimeError("not one of our packing slip files")
+    public_id, ts = unquote(m.group(2)), str(int(time.time()))
+    sig = hashlib.sha1(f"invalidate=true&public_id={public_id}&timestamp={ts}{secret}".encode()).hexdigest()
+    r = requests.post(f"https://api.cloudinary.com/v1_1/{cloud}/raw/destroy",
+                      data={"api_key": key, "timestamp": ts, "public_id": public_id, "invalidate": "true",
+                            "signature": sig}, timeout=60)
     r.raise_for_status()
-    return r.json()["secure_url"]
+    if r.json().get("result") not in ("ok", "not found"):         # not found = deleted before
+        raise RuntimeError(f"Cloudinary answered {r.json().get('result')}")
+
+
+def delete_packing_slips(cur, report, save):
+    """All copied packing slips: file deleted, then its link cleared. A file that fails keeps its link -> next run."""
+    cur.execute("SELECT id, packing_slip_url FROM sales.orders WHERE packing_slip_url IS NOT NULL ORDER BY id")
+    slips, done, failed = cur.fetchall(), [], []
+    for oid, url in slips if save else []:
+        try:
+            delete_packing_slip(url)
+            done.append(oid)
+        except Exception as ex:
+            failed.append(f"order id {oid}: {str(ex)[:150]}")
+    if done:
+        cur.execute("UPDATE sales.orders SET packing_slip_url = NULL WHERE id = ANY(%s)", (done,))
+    report["packing_slips"] = {"copied": "no - not copied any more (2026-12-15)",
+                               "deleted_from_cloudinary" if save else "would_be_deleted_from_cloudinary_on_run":
+                               len(done) if save else len(slips),
+                               "failed": len(failed), "failed_examples": example(failed, 20)}
 
 
 def unused_fields(records, used):
@@ -2790,13 +2806,11 @@ def copy_orders(cur, report, data, save):
 
     # ---- orders -> sales.orders
     orr = report["orders"] = {}
-    cur.execute("SELECT airtable_id, packing_slip_url FROM sales.orders WHERE airtable_id IS NOT NULL")
-    old_slip = dict(cur.fetchall())
     cur.execute("""SELECT channel_code, external_order_id, airtable_id FROM sales.orders
                    WHERE external_order_id IS NOT NULL""")
     ext_owner = {(c, e): a for c, e, a in cur.fetchall()}
     unknown_channel, unknown_pay, unknown_ship, skipped, dup_ext = {}, {}, {}, [], []
-    no_date, slips_new, slips_failed, slips_kept, extra_files = 0, 0, [], 0, 0
+    no_date = 0
     guessed, ebay_no_lines = [], []
     orow, pay_refs = [], {}
     for rid, created, f in orders:
@@ -2843,20 +2857,6 @@ def copy_orders(cur, report, data, save):
         total = round(subtotal + shipping, 2) if my_lines else (amount(f.get("Total Order Amount")) or 0)
         if not my_lines and ch == "ebay" and total:
             ebay_no_lines.append(f"{label}: {total}")
-        slip = old_slip.get(rid)
-        files = f.get("Order Packing Slip") or []
-        if isinstance(files, list) and files and isinstance(files[0], dict):
-            extra_files += len(files) - 1
-            if slip:
-                slips_kept += 1
-            elif not save:
-                slips_new += 1                                    # TEST: counted, not uploaded
-            else:
-                try:
-                    slip = upload_packing_slip(rid, files[0])
-                    slips_new += 1
-                except Exception as ex:
-                    slips_failed.append(f"{label}: {str(ex)[:150]}")
         ref = text(first(pick(f, ORDER_PAY_REF)))
         if ref:
             pay_refs[rid] = ref
@@ -2866,14 +2866,14 @@ def copy_orders(cur, report, data, save):
                      round(subtotal, 2), round(shipping, 2), round(tax, 2),
                      total, pay,
                      text(first(pick(f, ORDER_PAY_MODE))), ship, at_date(f.get("Ship By")),
-                     text(first(pick(f, ORDER_COURIER))), text(first(pick(f, ORDER_TRACKING))), slip, rid,
-                     psycopg2.extras.Json({"order": f, "lines": [lf for _, lf in my_lines]},
+                     text(first(pick(f, ORDER_COURIER))), text(first(pick(f, ORDER_TRACKING))), rid,
+                     psycopg2.extras.Json({"order": {k: v for k, v in f.items() if k != "Order Packing Slip"},
+                                           "lines": [lf for _, lf in my_lines]},
                                           dumps=lambda o: json.dumps(o, default=str))))
     got = psycopg2.extras.execute_values(cur, """
         INSERT INTO sales.orders (channel_code, external_order_id, order_number, shopify_order_no, customer_id,
                                   order_date, subtotal, shipping_charged, tax, total, payment_status, payment_mode,
-                                  fulfillment_status, ship_by, courier, tracking_number, packing_slip_url,
-                                  airtable_id, raw)
+                                  fulfillment_status, ship_by, courier, tracking_number, airtable_id, raw)
         VALUES %s
         ON CONFLICT (airtable_id) DO UPDATE SET
           channel_code = EXCLUDED.channel_code, external_order_id = EXCLUDED.external_order_id,
@@ -2883,9 +2883,9 @@ def copy_orders(cur, report, data, save):
           payment_status = EXCLUDED.payment_status, payment_mode = EXCLUDED.payment_mode,
           fulfillment_status = EXCLUDED.fulfillment_status, ship_by = EXCLUDED.ship_by,
           courier = EXCLUDED.courier, tracking_number = EXCLUDED.tracking_number,
-          packing_slip_url = EXCLUDED.packing_slip_url, raw = EXCLUDED.raw
+          raw = EXCLUDED.raw
         RETURNING airtable_id, id""", orow,
-        template="(%s, %s, %s, %s, %s, %s::timestamptz, %s, %s, %s, %s, %s, %s, %s, %s::date, %s, %s, %s, %s, %s)",
+        template="(%s, %s, %s, %s, %s, %s::timestamptz, %s, %s, %s, %s, %s, %s, %s, %s::date, %s, %s, %s, %s)",
         fetch=True) if orow else []
     order_id = dict(got)
 
@@ -2968,15 +2968,10 @@ def copy_orders(cur, report, data, save):
                 "unknown_sales_channel": {k: len(v) for k, v in unknown_channel.items()},
                 "unknown_payment_status_saved_as_pending": unknown_pay,
                 "unknown_shipping_status_saved_as_unfulfilled": unknown_ship,
-                "packing_slips": {("would be copied to Cloudinary on /run" if not save else "copied to Cloudinary"):
-                                  slips_new, "already_copied_before": slips_kept, "failed": len(slips_failed),
-                                  "failed_examples": example(slips_failed, 20),
-                                  "orders_with_more_than_one_file_only_first_kept": extra_files},
                 "payment_references_saved": len(prow),
                 "airtable_fields_not_copied": unused_fields(orders, [
                     "Order #", "Order ID", "Shopify order id", "Customer", "Order Date", "Sales Channel",
-                    "Payment Status", "Shipping Status", "Ship By", "Total Order Amount", "Order Packing Slip",
-                    "Order Line items"] + ORDER_PAY_MODE + ORDER_COURIER + ORDER_TRACKING + ORDER_PAY_REF)})
+                    "Payment Status", "Shipping Status", "Ship By", "Total Order Amount", "Order Line items"] + ORDER_PAY_MODE + ORDER_COURIER + ORDER_TRACKING + ORDER_PAY_REF)})
     report["order_lines"] = {
         "airtable_lines": len(lines), "copied": len(lrow), "charges_saved": len(crow2),
         "lines_without_order": len(orphan_lines), "lines_without_order_examples": example(orphan_lines, 10),
@@ -2986,6 +2981,7 @@ def copy_orders(cur, report, data, save):
             "Order", "Orders", "Order ID", "Product", "SKU (from Product)", "Product Name (from Product)",
             "Amazon Product Name", "Trendyol Product Name", "Code", "Qty", "Rate", "Sub Total", "Tax Amount",
             "Shipping charge", "Sales Channel", "Order Date", "Customer"] + [c for c, _ in CHARGE_FIELDS])}
+    delete_packing_slips(cur, report, save)                       # last: only when everything above went well
     log(f"[NEWDB-ORDERS] {len(crow)} customers, {len(order_id)} orders, {len(lrow)} lines")
 
 
@@ -2997,7 +2993,7 @@ def newdb_orders_test():
 
 @newdb_bp.route("/newdb-orders/run")
 def newdb_orders_run():
-    """CRM step 1, saved (packing slips copied to Cloudinary). Safe to repeat: rows updated, never doubled."""
+    """CRM step 1, saved (packing slips copied earlier are deleted from Cloudinary). Safe to repeat: rows updated, never doubled."""
     return start(save=True, kind="orders")
 
 
