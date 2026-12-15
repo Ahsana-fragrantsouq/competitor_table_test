@@ -38,8 +38,8 @@ def log(*a):
 
 
 # ============================================================ SECTION 1: words
-# CRM menu (competitors_page.py NAV_HTML): (key, link, text). Customers and WhatsApp log come in steps 2 and 3.
-CRM_OPTIONS = [("crm-orders", "/orders", "Orders")]
+# CRM menu (competitors_page.py NAV_HTML): (key, link, text). WhatsApp log comes in step 3.
+CRM_OPTIONS = [("crm-orders", "/orders", "Orders"), ("crm-customers", "/customers", "Customers")]
 
 # value in the database -> (word on the page, colour)
 PAYMENT = {"pending": ("Pending", "gold"), "paid": ("Paid", "green"), "partially_paid": ("Partially paid", "gold"),
@@ -93,7 +93,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
     total = cur.fetchone()["n"]
     page = min(page, max(1, -(-total // PER_PAGE)))
     cur.execute(f"""
-        SELECT o.id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
+        SELECT o.id, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
                o.fulfillment_status, o.ship_by, o.packing_slip_url, ch.name AS channel,
                (o.order_date AT TIME ZONE 'Asia/Dubai')::date AS order_day,
                c.name AS customer, c.phone_e164 AS phone, c.email::text AS email,
@@ -127,18 +127,16 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
 
 
 # ============================================================ SECTION 3: page
-ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
+# the look of all CRM pages (customers.py uses it too)
+CRM_CSS = """
  :root{--bg:#1c1b19;--card:#252420;--line:#3a3833;--text:#f2efe9;--muted:#a9a397;--gold:#d8b76e;
        --green:#8cc58c;--red:#e0806c;--blue:#8fb8de}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
  .page{max-width:920px;margin:0 auto;padding:22px 18px 40px}
- h1{font-size:26px;margin:4px 0 18px}
+ h1{font-size:26px;margin:4px 0 18px} h2{font-size:20px;margin:24px 0 12px}
  .topbar{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
  .who{color:var(--muted);font-size:14px} .who b{color:var(--text)} .who a{color:var(--gold)}
- {{ nav_css|safe }}
  .bar{display:flex;gap:8px;margin:14px 0 6px;flex-wrap:wrap}
  .bar input,.bar select{min-width:0;background:var(--card);color:var(--text);border:1px solid var(--line);
             border-radius:12px;padding:13px 14px;font-size:16px}
@@ -149,8 +147,10 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin-bottom:12px}
  .titlerow{display:flex;justify-content:space-between;align-items:flex-start;gap:8px 16px;flex-wrap:wrap}
  .title{font-size:18px;font-weight:600;line-height:1.35;min-width:0;overflow-wrap:anywhere}
+ .title a{color:var(--text)}
  .total{font-size:18px;font-weight:600;white-space:nowrap}
  .cust{color:var(--muted);font-size:14px;margin-top:3px;overflow-wrap:anywhere}
+ .cust a{color:var(--gold)} .titlerow+.facts{margin-top:12px}
  .tags{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px}
  .tag{font-size:13px;font-weight:600;border-radius:999px;padding:4px 12px;border:1px solid;color:var(--muted)}
  .tag.gold{color:var(--gold)} .tag.green{color:var(--green)} .tag.red{color:var(--red)} .tag.blue{color:var(--blue)}
@@ -170,7 +170,11 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
  .pager{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:var(--muted)}
  .pbtn{background:#f2d675;color:#1c1b19;text-decoration:none;border-radius:12px;padding:12px 18px;font-weight:600}
  .pbtn.off{visibility:hidden}
-</style></head><body><div class="page">
+"""
+
+ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>{{ crm_css|safe }} {{ nav_css|safe }}</style></head><body><div class="page">
 <div class="topbar"><h1>Orders</h1>
   {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
 {{ nav_html|safe }}
@@ -197,7 +201,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 <div class="card">
   <div class="titlerow">
     <div><div class="title">Order {{ o.order_number or '(no number)' }}</div>
-      <div class="cust">{{ [o.customer, o.phone, o.email]|select|join(' · ') or 'No customer' }}</div></div>
+      <div class="cust">{% if o.customer_id %}<a href="/customers/{{ o.customer_id }}">{{ o.customer or '(no name)' }}</a>{% for x in [o.phone, o.email]|select %} · {{ x }}{% endfor %}{% else %}No customer{% endif %}</div></div>
     <div class="total">{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}</div>
   </div>
   <div class="tags"><span class="tag">{{ o.channel }}</span>
@@ -283,6 +287,7 @@ def orders_page():
     log(f"[ORDERS] page shown to {g.get('user')}: {total} orders, page {page}" + ("" if ready else " (not copied yet)"))
     return render_template_string(
         ORDERS_HTML, nav_html=competitors_page.render_nav("crm", "crm-orders", counts), nav_css=competitors_page.NAV_CSS,
+        crm_css=CRM_CSS,
         ready=ready, rows=rows, total=total, page=page, pages=max(1, -(-total // PER_PAGE)), link=link, can=can,
         channels=channels, payments=[(k, v[0]) for k, v in PAYMENT.items()],
         shippings=[(k, v[0]) for k, v in SHIPPING.items()], **f)

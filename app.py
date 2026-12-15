@@ -328,6 +328,8 @@ from roles import roles_bp                           # Settings -> Role manageme
 app.register_blueprint(roles_bp)
 import orders                                        # CRM -> Orders page /orders (orders.py, 2026-12-15)
 app.register_blueprint(orders.orders_bp)
+import customers                                     # CRM -> Customers page /customers (customers.py, 2026-12-15)
+app.register_blueprint(customers.customers_bp)
 import auth as _auth_module
 _auth_module.OPEN_PATHS.update(extractor.OPEN_PATHS)   # 'Install app' files: the phone fetches them without the login cookie
 if price_check_bp is not None:
@@ -3675,6 +3677,7 @@ run_history.init(connect=pg_conn)                              # Run history of 
 audit.init(connect=pg_conn)                                    # Change history page (audit.py, QA fix M6)
 item_create.init(connect=pg_conn)                              # Create a new item (item_create.py)
 orders.init(connect=pg_conn)                                   # CRM -> Orders page (orders.py)
+customers.init(connect=pg_conn)                                # CRM -> Customers page (customers.py)
 extractor.init(connect=pg_conn)                                # Perfume photo extractor (extractor.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),

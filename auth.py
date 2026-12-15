@@ -187,6 +187,7 @@ PATH_PERMISSIONS = [
     ("POST", re.compile(r"^/extractor/"), "extractor.use"),
     ("GET", re.compile(r"^/orders$"), "crm.view"),                      # CRM -> Orders (orders.py, 2026-12-15)
     ("POST", re.compile(r"^/orders/"), "crm.edit"),
+    ("GET", re.compile(r"^/customers(/|$)"), "crm.view"),               # CRM -> Customers (customers.py, 2026-12-15)
 ]
 
 
