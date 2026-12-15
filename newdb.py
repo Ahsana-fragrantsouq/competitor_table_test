@@ -2658,7 +2658,8 @@ def upload_packing_slip(rec_id, att):
     ext = os.path.splitext(att.get("filename") or "")[1] or ".pdf"
     public_id = rec_id + ext
     sig = hashlib.sha1(f"folder={folder}&public_id={public_id}&timestamp={ts}{secret}".encode()).hexdigest()
-    # "raw" = kept as the file it is (Cloudinary does not show PDFs uploaded as images on the free plan)
+    # "raw" = kept as the file it is. Cloudinary opens PDFs (image or raw) only when its setting Security ->
+    # "Allow delivery of PDF and ZIP files" is on; without it the link answers 401 (seen 2026-12-15)
     r = requests.post(f"https://api.cloudinary.com/v1_1/{cloud}/raw/upload",
                       data={"api_key": key, "timestamp": ts, "folder": folder, "public_id": public_id,
                             "signature": sig},
@@ -2796,7 +2797,7 @@ def copy_orders(cur, report, data, save):
     ext_owner = {(c, e): a for c, e, a in cur.fetchall()}
     unknown_channel, unknown_pay, unknown_ship, skipped, dup_ext = {}, {}, {}, [], []
     no_date, slips_new, slips_failed, slips_kept, extra_files = 0, 0, [], 0, 0
-    guessed = []
+    guessed, ebay_no_lines = [], []
     orow, pay_refs = [], {}
     for rid, created, f in orders:
         label = f"{f.get('Order #') or ''} {text(f.get('Order ID')) or rid}".strip()
@@ -2836,7 +2837,12 @@ def copy_orders(cur, report, data, save):
         subtotal = sum(amount(lf.get("Sub Total")) or 0 for _, lf in my_lines)
         shipping = sum(amount(lf.get("Shipping charge")) or 0 for _, lf in my_lines)
         tax = sum(amount(lf.get("Tax Amount")) or 0 for _, lf in my_lines)
-        total = amount(f.get("Total Order Amount"))
+        # 2026-12-15 (checked on all saved orders): lines + shipping = Airtable's own "Net price" on every order, while
+        # "Total Order Amount" is in DOLLARS for eBay and only one line for some Amazon orders -> that field is used
+        # only when the order has no lines
+        total = round(subtotal + shipping, 2) if my_lines else (amount(f.get("Total Order Amount")) or 0)
+        if not my_lines and ch == "ebay" and total:
+            ebay_no_lines.append(f"{label}: {total}")
         slip = old_slip.get(rid)
         files = f.get("Order Packing Slip") or []
         if isinstance(files, list) and files and isinstance(files[0], dict):
@@ -2858,7 +2864,7 @@ def copy_orders(cur, report, data, save):
             first(my_lines and my_lines[0][1].get("Customer")) or "")
         orow.append((ch, ext, text(f.get("Order #")), text(first(f.get("Shopify order id"))), cust, when,
                      round(subtotal, 2), round(shipping, 2), round(tax, 2),
-                     total if total is not None else round(subtotal + shipping, 2), pay,
+                     total, pay,
                      text(first(pick(f, ORDER_PAY_MODE))), ship, at_date(f.get("Ship By")),
                      text(first(pick(f, ORDER_COURIER))), text(first(pick(f, ORDER_TRACKING))), slip, rid,
                      psycopg2.extras.Json({"order": f, "lines": [lf for _, lf in my_lines]},
@@ -2889,6 +2895,8 @@ def copy_orders(cur, report, data, save):
     cur.execute("SELECT legacy_id, id FROM core.products WHERE legacy_id IS NOT NULL")
     for a, i in cur.fetchall():
         prod.setdefault(a, i)
+    cur.execute("SELECT id, product_name FROM core.products")
+    prod_name = dict(cur.fetchall())
     ids = list(order_id.values())
     cur.execute("DELETE FROM sales.order_lines WHERE order_id = ANY(%s)", (ids,))
     cur.execute("DELETE FROM sales.order_charges WHERE order_id = ANY(%s) AND note = %s", (ids, CHARGE_NOTE))
@@ -2911,8 +2919,12 @@ def copy_orders(cur, report, data, save):
             sub = amount(f.get("Sub Total"))
             rate = amount(f.get("Rate"))
             rate = rate if rate is not None else (round(sub / q, 2) if sub is not None else 0)
-            title = (text(first(f.get("Product Name (from Product)"))) or text(f.get("Amazon Product Name"))
-                     or text(f.get("Trendyol Product Name")) or text(f.get("Code")) or "(no product name)")
+            # 2026-12-15: the Airtable name is often empty although the product is linked -> name from Item Master.
+            # "Code" is SKU/name/order id: only its middle part is a name
+            code_name = (text(f.get("Code")) or "").split("/", 1)[-1].rpartition("/")[0]
+            title = (text(first(f.get("Product Name (from Product)"))) or prod_name.get(p)
+                     or text(f.get("Amazon Product Name")) or text(f.get("Trendyol Product Name"))
+                     or text(code_name) or "(no product linked in Airtable)")
             lrow.append((oid, p, text(first(f.get("SKU (from Product)"))), title, q, rate,
                          amount(f.get("Tax Amount")) or 0, sub if sub is not None else round(rate * q, 2)))
             for field, typ in CHARGE_FIELDS:
@@ -2951,6 +2963,7 @@ def copy_orders(cur, report, data, save):
                 "orders_without_customer": sum(1 for r in orow if r[4] is None),
                 "orders_without_order_date_used_airtable_created_time": no_date,
                 "same_channel_order_id_twice": len(dup_ext), "same_order_id_examples": example(dup_ext, 20),
+                "ebay_orders_without_lines_total_may_be_dollars": ebay_no_lines,
                 "empty_sales_channel_guessed_from_order_id": example(guessed, 20),
                 "unknown_sales_channel": {k: len(v) for k, v in unknown_channel.items()},
                 "unknown_payment_status_saved_as_pending": unknown_pay,

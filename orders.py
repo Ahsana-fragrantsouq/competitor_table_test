@@ -98,6 +98,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
                (o.order_date AT TIME ZONE 'Asia/Dubai')::date AS order_day,
                c.name AS customer, c.phone_e164 AS phone, c.email::text AS email,
                o.raw->'order'->>'Payment Status' AS airtable_payment,
+               o.raw->'order'->'Product Name (from Item SKU)' AS airtable_products,
                (SELECT p.reference FROM sales.payments p WHERE p.order_id = o.id
                  ORDER BY (p.reference IS NULL), p.id DESC LIMIT 1) AS payment_reference
           FROM sales.orders o
@@ -114,6 +115,8 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
             lines.setdefault(ln["order_id"], []).append(ln)
     for r in rows:
         r["lines"] = lines.get(r["id"], [])
+        names = r["airtable_products"]                       # old orders: a product on the order itself, no lines
+        r["airtable_products"] = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
         r["pieces"] = sum(ln["qty"] for ln in r["lines"])
         r["pay_word"], r["pay_colour"] = PAYMENT[r["payment_status"]]
         # Cancelled and Failed are both saved as 'voided' -> show the word Airtable had
@@ -219,7 +222,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
     {% for l in o.lines %}<tr><td>{{ l.sku or '-' }}</td><td>{{ l.title }}</td><td class="num">{{ l.qty }}</td>
       <td class="num">{{ '{:,.2f}'.format(l.unit_price) }}</td><td class="num">{{ '{:,.2f}'.format(l.line_total) }}</td></tr>{% endfor %}
     </table></div></details>
-  {% else %}<p class="cust">No order lines in Airtable.</p>{% endif %}
+  {% else %}<p class="cust">No order lines in Airtable.{% if o.airtable_products %} Product: {{ o.airtable_products|join(', ') }}{% endif %}</p>{% endif %}
 </div>
 {% else %}
 <div class="empty">No orders found.</div>
