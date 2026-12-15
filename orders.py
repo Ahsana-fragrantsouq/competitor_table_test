@@ -7,6 +7,8 @@ order date, shipping date, order packing slip, payment status, shipping status, 
 
 Shows the orders copied from Airtable by /newdb-orders/run (newdb.py SECTION 3m). Design tables: sales.orders,
 sales.order_lines, sales.payments (payment reference), crm.customers. Newest order first, search + 3 filters.
+Packing slip: taken off the page 2026-12-15 (user: "remove packing slip from orders"); the links stay saved in
+sales.orders.packing_slip_url.
 Nothing can be changed here except the payment reference (Airtable has none filled in, so it is typed here).
 Copying from Airtable again keeps the payment references typed here.
 
@@ -94,7 +96,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
     page = min(page, max(1, -(-total // PER_PAGE)))
     cur.execute(f"""
         SELECT o.id, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
-               o.fulfillment_status, o.ship_by, o.packing_slip_url, ch.name AS channel,
+               o.fulfillment_status, o.ship_by, ch.name AS channel,
                (o.order_date AT TIME ZONE 'Asia/Dubai')::date AS order_day,
                c.name AS customer, c.phone_e164 AS phone, c.email::text AS email,
                o.raw->'order'->>'Payment Status' AS airtable_payment,
@@ -213,7 +215,6 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
     <div><dt>Order ID</dt><dd>{{ o.id }}</dd></div>
     <div><dt>Channel order ID</dt><dd>{{ o.external_order_id or '-' }}</dd></div>
     <div><dt>Shopify order no</dt><dd>{{ o.shopify_order_no or '-' }}</dd></div>
-    <div><dt>Packing slip</dt><dd>{% if o.packing_slip_url %}<a href="{{ o.packing_slip_url }}" target="_blank" rel="noopener">Open file</a>{% else %}-{% endif %}</dd></div>
     <div><dt>Payment reference</dt><dd>
       {% if can('crm.edit') %}<form class="ref" data-id="{{ o.id }}"><input name="reference" maxlength="200" autocomplete="off"
         aria-label="Payment reference of order {{ o.order_number or o.id }}" value="{{ o.payment_reference or '' }}"><button type="submit">Save</button></form>
