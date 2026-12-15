@@ -49,8 +49,8 @@ PERMISSION_HELP = {
     "items.edit": "Item Master: Create / Edit / Delete, Give SKU, barcode, stock, description, Create in website, "
                   "Brands: Create new + Refresh, Change history",
     "bundles.edit": "Bundles: Create / Edit / Delete, load from Airtable, Create in website, description",
-    "crm.view": "(CRM pages are not built yet)",
-    "crm.edit": "(CRM pages are not built yet)",
+    "crm.view": "CRM: Orders page (Customers and WhatsApp log are not built yet)",
+    "crm.edit": "Orders: type a payment reference",
     "crm.campaigns": "(CRM pages are not built yet)",
     "extractor.use": "Photo extractor: every page and button",
     "purchasing.edit": "(Purchasing pages are not built yet)",
