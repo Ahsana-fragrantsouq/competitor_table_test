@@ -405,9 +405,10 @@ function renderTable(batch) {
 async function discardBatch(batch) {
   const savedCount = Object.keys(batch.savedSnapshots).length;
   const total = batch.originalItems.length;
-  const question = savedCount
-    ? `Cancel this photo?\n\n${savedCount} item(s) you already saved stay in Saved items, with the photo.\nThe other ${total - savedCount} item(s) are deleted. This cannot be undone.`
-    : `Cancel this photo?\n\nThe photo and its ${total} item(s) are deleted. This cannot be undone.`;
+  // (2026-12-16, user: "make these two fixes"): the browser's own buttons are OK / Cancel -> say what each one does
+  const question = (savedCount
+    ? `Delete the ${total - savedCount} unsaved item(s) of this photo?\n\n${savedCount} item(s) you already saved stay in Saved items, with the photo.`
+    : `Delete this photo and its ${total} item(s)?`) + "\nThis cannot be undone.\n\nOK = delete\nCancel = keep";
   if (!confirm(question)) return;
 
   const msg = batch.el.querySelector(".recordStatus");
@@ -432,7 +433,9 @@ async function discardBatch(batch) {
     if (!selectedFiles.length) photoInput.value = "";
     refreshFileList();
     if (!submitBtn.disabled) {                            // other photos are still being read -> keep that message
-      statusEl.textContent = savedCount ? `Photo cancelled. ${savedCount} saved item(s) kept.` : "Photo and its results deleted.";
+      statusEl.textContent = savedCount ? `Unsaved items deleted. ${savedCount} saved item(s) and the photo kept.`
+        : batch.batchId ? "Photo and its results deleted."
+        : "Removed from this page. The photo was not saved in the database, but it may still be in Cloudinary.";
     }
   } catch (err) {
     msg.innerHTML = `<div class="error">Not cancelled: ${escapeHtml(err.message)}</div>`;
