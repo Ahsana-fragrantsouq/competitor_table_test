@@ -359,12 +359,15 @@ def insert_item(cur, batch_id, raw, f):
 
 # Copied items whose old SKU is not (yet) in Item Master (the old app made those products in the PRODUCTION
 # database) are 'unchecked' and still show the old SKU / name, like the old app did (raw _old_sku / _old_product_name).
+# im_sku = the shown SKU, only when that product is in Item Master (for the "View link" button, 2026-12-16).
 OLD_SKU = "CASE WHEN i.match_status = 'unchecked' THEN i.raw->>'{}' END"
 SAVED_SQL = """
 SELECT i.id, COALESCE(s.name, b.shop_name_raw) AS shop_name, i.brand_text AS brand, i.name, i.size_label AS size,
        i.concentration, i.gender, i.condition, COALESCE(pm.sku, pc.sku, OLD_SKU) AS sku,
        COALESCE(pm.product_name, pc.product_name, OLD_NAME) AS product_name, NULLIF(b.photo_url, '') AS image_url,
-       i.saved_at AS updated_at
+       i.saved_at AS updated_at,
+       (SELECT p.sku FROM core.products p WHERE p.sku = COALESCE(pm.sku, pc.sku, OLD_SKU) AND p.status <> 'deleted'
+         LIMIT 1) AS im_sku
   FROM extractor.items i
   JOIN extractor.batches b ON b.id = i.batch_id
   LEFT JOIN competitor.shops s ON s.code = b.shop_code
@@ -684,6 +687,7 @@ def phone_data():
 
 @extractor_bp.route("/data")
 def admin_data():
+    import auth
     conn = _conn()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
@@ -694,7 +698,8 @@ def admin_data():
     finally:
         conn.close()
     return render_template("extractor/admin_data.html", master_items=master_items, recorded_items=recorded_items,
-                           corrections=corrections, **_nav())
+                           corrections=corrections, can_view=auth.allowed(auth.needed_permission("GET", "/item-master")),
+                           **_nav())
 
 
 # ============================================================ SECTION 7: actions behind the buttons
