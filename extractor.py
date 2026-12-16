@@ -43,6 +43,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 from datetime import datetime, timezone
@@ -310,7 +311,15 @@ def find_match(cur, brand, name, size, condition=None, concentration=None):
             f"{sorted({h[1] for h in hits})} have different ones")
         return None, None, None
     wants_tester = _norm(condition) == "tester"
-    chosen = next((h for h in hits if h[3] == wants_tester), hits[0])
+    # QA FIX D8 (2026-12-16, user: "fix D8 and D9"): a tester and a sealed bottle are two different products. Before,
+    # a tester in the photo got our SEALED product's SKU when we have no tester of it (and the other way round).
+    # Now it stays "new" and Generate SKU can make the right one. Used / Unknown: as before (normal product first).
+    chosen = next((h for h in hits if h[3] == wants_tester), None)
+    if not chosen and _norm(condition) in ("tester", "sealed"):
+        log(f"[EXTRACTOR] Not linked: {brand} {name} {size} is {condition} in the photo, we only have "
+            f"{sorted({h[1] for h in hits if h[1]})} ({'sealed' if wants_tester else 'tester'})")
+        return None, None, None
+    chosen = chosen or hits[0]
     return chosen[0], chosen[1], chosen[2]
 
 
@@ -547,6 +556,54 @@ def upload_photo(image_bytes, folder="perfume_extractor"):
     except Exception as e:
         log(f"[EXTRACTOR] Photo upload failed: {e}")
         return None
+
+
+# QA FIX D13 (2026-12-16, user: "deleted photos no need to save in cloudinary"): when the last item of a photo is
+# deleted (Saved data -> Recorded Items, or delete all), the photo is deleted from Cloudinary too.
+# ONLY photos uploaded on THIS website. Never the photos copied from the old app (batches.uploaded_by is empty): the
+# old app is still in use and shows the same files.
+def photo_public_id(url, uploaded_at):
+    """Cloudinary name of a photo this website may delete, else None: our account, folder perfume_extractor, and
+    uploaded to Cloudinary at the time the photo was saved here (the number after /v in the link, 1 day margin)."""
+    m = re.fullmatch(r"https://res\.cloudinary\.com/([^/]+)/image/upload/v(\d+)/(perfume_extractor/[\w-]+)\.\w+", url or "")
+    if not m or m.group(1) != os.environ.get("CLOUDINARY_CLOUD_NAME"):
+        return None
+    return m.group(3) if abs(int(m.group(2)) - uploaded_at.timestamp()) <= 86400 else None
+
+
+def remove_empty_batches(cur, batch_ids):
+    """Photos (batches) uploaded here that have no item left -> row deleted. Returns the Cloudinary names to delete
+    AFTER the commit. A photo another batch still uses is kept."""
+    cur.execute("""DELETE FROM extractor.batches b
+                    WHERE b.id = ANY(%s) AND b.uploaded_by IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM extractor.items i WHERE i.batch_id = b.id)
+                RETURNING b.photo_url, b.uploaded_at""", (list(batch_ids),))
+    gone = cur.fetchall()
+    cur.execute("SELECT photo_url FROM extractor.batches WHERE photo_url = ANY(%s)", ([u for u, _ in gone],))
+    still_used = {r[0] for r in cur.fetchall()}
+    return sorted({pid for pid in (photo_public_id(u, t) for u, t in gone if u not in still_used) if pid})
+
+
+def delete_photos(public_ids):
+    """Delete photos from Cloudinary in the background (the page does not wait). A failure is only logged."""
+    cloud, key, secret = (os.environ.get(k) for k in ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY",
+                                                       "CLOUDINARY_API_SECRET"))
+    if not public_ids or not (cloud and key and secret):
+        return
+
+    def job():
+        for pid in public_ids:
+            ts = str(int(time.time()))
+            sign = hashlib.sha1(f"invalidate=true&public_id={pid}&timestamp={ts}{secret}".encode()).hexdigest()
+            try:
+                r = requests.post(f"https://api.cloudinary.com/v1_1/{cloud}/image/destroy",
+                                  data={"public_id": pid, "invalidate": "true", "timestamp": ts, "api_key": key,
+                                        "signature": sign}, timeout=30)
+                r.raise_for_status()
+                log(f"[EXTRACTOR] Photo {pid} deleted from Cloudinary: {r.json().get('result')}")
+            except Exception as e:
+                log(f"[EXTRACTOR] Photo {pid} NOT deleted from Cloudinary: {type(e).__name__}")
+    threading.Thread(target=job, daemon=True, name="extractor-photos").start()
 
 
 def list_cloudinary_photos(folder="perfume_extractor"):
@@ -1051,18 +1108,22 @@ def admin_delete():
     conn = _conn()
     try:
         cur = conn.cursor()
+        photos = []
         if table == "master_table":
             cur.execute("""UPDATE extractor.items SET saved = FALSE, saved_by = NULL, saved_at = NULL,
                                   matched_product_id = NULL, match_status = 'unchecked'
                             WHERE id = ANY(%s) AND saved""", (ids,))
         elif table == "recorded_items":
-            cur.execute("DELETE FROM extractor.items WHERE id = ANY(%s) AND NOT saved", (ids,))
+            cur.execute("DELETE FROM extractor.items WHERE id = ANY(%s) AND NOT saved RETURNING batch_id", (ids,))
         else:
             cur.execute("DELETE FROM extractor.corrections WHERE id = ANY(%s)", (ids,))
         deleted = cur.rowcount
+        if table == "recorded_items":
+            photos = remove_empty_batches(cur, {r[0] for r in cur.fetchall()})      # QA FIX D13
         conn.commit()
-        log(f"[EXTRACTOR] {g.get('user')}: deleted {deleted} of {len(ids)} row(s) from {table}")
-        return jsonify({"deleted": deleted}), 200
+        delete_photos(photos)
+        log(f"[EXTRACTOR] {g.get('user')}: deleted {deleted} of {len(ids)} row(s) from {table}, {len(photos)} photo(s)")
+        return jsonify({"deleted": deleted, "photos": len(photos)}), 200
     except Exception as e:
         conn.rollback()
         return jsonify({"error": str(e)}), 502
@@ -1085,9 +1146,11 @@ def admin_clear_all():
     conn = _conn()
     try:
         cur = conn.cursor()
-        cur.execute("DELETE FROM extractor.batches")               # items + corrections go with them
+        cur.execute("DELETE FROM extractor.batches RETURNING photo_url, uploaded_at, uploaded_by")   # + items, corrections
+        gone = cur.fetchall()
         conn.commit()
-        log(f"[EXTRACTOR] {g.get('user')}: CLEARED all extractor data ({cur.rowcount} photo(s))")
+        delete_photos(sorted({p for p in (photo_public_id(u, t) for u, t, by in gone if by) if p}))   # QA FIX D13
+        log(f"[EXTRACTOR] {g.get('user')}: CLEARED all extractor data ({len(gone)} photo(s))")
         return jsonify({"status": "cleared"}), 200
     except Exception as e:
         conn.rollback()

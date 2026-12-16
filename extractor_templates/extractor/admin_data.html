@@ -448,7 +448,7 @@ async function deleteSelected(table) {
       return;
     }
 
-    statusEl.textContent = `Deleted ${data.deleted} row(s). Reloading...`;
+    statusEl.textContent = `Deleted ${data.deleted} row(s)${data.photos ? ` and ${data.photos} photo(s)` : ""}. Reloading...`;
     statusEl.className = "status-msg status-ok";
     setTimeout(() => location.reload(), 800);
   } catch (err) {

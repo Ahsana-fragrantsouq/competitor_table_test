@@ -180,6 +180,10 @@ PATH_PERMISSIONS = [
     ("GET", re.compile(r"^/shopify-prices/(run|test)$"), "pricing.update"),
     ("GET", re.compile(r"^/(item-master|brand-sku)/load$"), "items.edit"),
     ("GET", re.compile(r"^/bundle/airtable/preview$"), "bundles.edit"),
+    # QA FIX D9 (2026-12-16, user: "fix D8 and D9"): these pages show our prices. Before, every login could open them
+    # (e.g. a role with only the photo extractor). Several permissions = one of them is enough.
+    ("GET", re.compile(r"^/item-master(/|$)"), ("competitor.view", "items.edit")),
+    ("GET", re.compile(r"^/bundle(/|$)"), ("competitor.view", "bundles.edit")),
     ("GET", re.compile(r"^/competitor/(match-[a-z]+|load-fi|load-our-links)$"), "competitor.match"),
     ("GET", re.compile(r"^/(?!newdb)[a-z0-9-]+/(run|test|load|check)$"), "competitor.match"),   # shop downloads
     ("POST", re.compile(r"^/samawa/run$"), "competitor.match"),
@@ -190,6 +194,11 @@ PATH_PERMISSIONS = [
     ("POST", re.compile(r"^/orders/"), "crm.edit"),
     ("GET", re.compile(r"^/customers(/|$)"), "crm.view"),               # CRM -> Customers (customers.py, 2026-12-15)
 ]
+
+
+def allowed(need):
+    """True when the logged-in role has the needed permission (one of them, when several are given)."""
+    return not need or any(can(p) for p in ((need,) if isinstance(need, str) else need))
 
 
 def needed_permission(method, path):
@@ -207,7 +216,14 @@ NO_RIGHT_HTML = """<!doctype html><html><head><title>Not allowed</title>
  div{max-width:420px;background:#252420;border:1px solid #3a3833;border-radius:16px;padding:28px}
  a{color:#f2d675}</style></head><body><div><h2 style="margin-top:0">Not allowed</h2>
 <p>Your role does not allow this page. Ask an admin (Settings &rarr; Role management).</p>
-<p><a href="/item-master">Item Master</a> &middot; <a href="/logout">Log out</a></p></div></body></html>"""
+<p>@@LINKS@@<a href="/logout">Log out</a></p></div></body></html>"""
+
+
+def no_right_page():
+    """'Not allowed' page with links only to pages this role can open (QA FIX D9)."""
+    links = [("/item-master", "Item Master"), ("/extractor/", "Photo extractor"), ("/orders", "Orders")]
+    return NO_RIGHT_HTML.replace("@@LINKS@@", "".join(
+        f'<a href="{u}">{name}</a> &middot; ' for u, name in links if allowed(needed_permission("GET", u))))
 
 
 def users_db():
@@ -460,10 +476,10 @@ def init_auth(app):
             if request.method == "POST":
                 auth_log(f"[AUTH] {g.user} -> {request.method} {request.path}")   # who changed what
             need = needed_permission(request.method, request.path)      # role management (2026-12-11)
-            if need and not can(need):
+            if not allowed(need):
                 auth_log(f"[ROLES] Refused: {g.user} ({g.role}) has no '{need}' for {request.method} {request.path}")
                 if request.method == "GET" and not request.is_json:
-                    return NO_RIGHT_HTML, 403
+                    return no_right_page(), 403
                 return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
             return None
         if request.method != "GET" or request.is_json:
