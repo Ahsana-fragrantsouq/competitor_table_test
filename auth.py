@@ -39,6 +39,7 @@ Plugged into app.py:
 
 import os
 import re
+import hashlib
 import hmac
 import time
 import secrets
@@ -47,7 +48,7 @@ from urllib.parse import urlparse, quote, urlencode
 
 import psycopg2
 import psycopg2.extras
-from flask import Blueprint, request, session, redirect, jsonify, render_template_string, g
+from flask import Blueprint, request, session, redirect, jsonify, render_template_string, g, current_app
 from werkzeug.security import generate_password_hash, check_password_hash
 
 auth_bp = Blueprint("auth", __name__)
@@ -371,11 +372,24 @@ def check_login(username, password):
         conn.close()
 
 
-def current_role(username):
+def password_mark(row):
+    """Short code made from the user's saved password hash. QA FIX D2 (2026-12-15, user: "fix D1 to D5 in test first"):
+    it is kept in the login cookie; a new password gives another code, so every older login of that user stops working.
+    The password or its hash cannot be read back from it."""
+    return hmac.new(str(current_app.secret_key).encode(), (row.get("password_hash") or "").encode(),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def current_role(username, mark=None):
     """(role, permissions) of a logged-in user right now (so a disabled / removed user is logged out at once,
     and a role change works at the next click). role None = no longer allowed."""
     row = db_user(username)
-    return (row["role"], row["perms"]) if row and row["active"] else (None, set())
+    if not row or not row["active"]:
+        return None, set()
+    if not hmac.compare_digest(str(mark or ""), password_mark(row)):      # QA FIX D2: password changed since this login
+        auth_log(f"[AUTH] '{username}': password changed after this login (or an old login cookie) -> log in again")
+        return None, set()
+    return row["role"], row["perms"]
 
 
 def is_admin():
@@ -425,9 +439,9 @@ def init_auth(app):
         g.role = None
         g.perms = set()
         if g.user:
-            g.role, g.perms = current_role(g.user)   # checked every time: disabled/removed users are logged out
+            g.role, g.perms = current_role(g.user, session.get("pw"))   # checked every time: disabled/removed users are logged out
             if g.role is None:
-                auth_log(f"[AUTH] '{g.user}' is disabled or removed -> logged out")
+                auth_log(f"[AUTH] '{g.user}' is disabled, removed or has a new password -> logged out")
                 session.clear()
                 g.user = None
             elif session.get("role") != g.role:
@@ -530,6 +544,7 @@ def login():
             session.permanent = True
             session["user"] = user
             session["role"] = role
+            session["pw"] = password_mark(db_user(user) or {})        # QA FIX D2: login ends when the password changes
             auth_log(f"[AUTH] Login OK: {user} ({role})")
             return redirect(nxt)
         time.sleep(1)                                         # slows down password guessing
@@ -618,8 +633,10 @@ def users_password(name):
     conn.commit()
     cur.close()
     conn.close()
-    auth_log(f"[USERS] {g.user} changed the password of '{name}'")
-    return back(msg=f"Password of '{name}' changed.")
+    if name == g.user:                                      # QA FIX D2: own password -> this login stays, others end
+        session["pw"] = password_mark(db_user(name) or {})
+    auth_log(f"[USERS] {g.user} changed the password of '{name}' -> its other logins are ended")
+    return back(msg=f"Password of '{name}' changed. Its older logins are logged out.")
 
 
 @auth_bp.route("/settings/users/<name>/role", methods=["POST"])

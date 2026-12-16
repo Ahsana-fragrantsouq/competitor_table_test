@@ -772,6 +772,24 @@ def record():
     conn = _conn()
     try:
         cur = conn.cursor()
+        # QA FIX D3 + D4 (2026-12-15, user: "fix D1 to D5 in test first"): an item without a brand is never saved; a
+        # brand that is not in our Brands list is only saved after the person said yes ("unknown_brands_ok").
+        # Checked before anything is written -> nothing is half saved.
+        ticked = [it.get("corrected") or {} for it in items if it.get("selected")]
+        no_brand = [c for c in ticked if not text(c.get("brand"))]
+        if no_brand:
+            names = ", ".join(text(c.get("name")) or "item without a name" for c in no_brand[:5])
+            log(f"[EXTRACTOR] {g.get('user')}: not saved - {len(no_brand)} item(s) without a brand")
+            return jsonify({"error": f"Select a brand first for: {names}"
+                                     + (f" and {len(no_brand) - 5} more" if len(no_brand) > 5 else "")
+                                     + ". Nothing was saved."}), 400
+        if data.get("unknown_brands_ok") is not True:
+            unknown = sorted({b for b in (text(c.get("brand")) for c in ticked) if not brand_of(cur, b)[0]},
+                             key=str.lower)
+            if unknown:
+                log(f"[EXTRACTOR] {g.get('user')}: asked to confirm brand(s) not in our list: {unknown}")
+                return jsonify({"error": f"Not in our Brands list: {', '.join(unknown)}. Nothing was saved.",
+                                "unknown_brands": unknown}), 409
         user, opts = current_user(cur), Options(cur)
         # items whose batch could not be saved at /extract time -> saved now as one batch
         missing = [it for it in items if not (it.get("original") or {}).get("id")]
