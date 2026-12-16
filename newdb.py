@@ -583,7 +583,7 @@ def mirror_links(cur, fid, shop):
     if links:
         copy_shop_lists(cur, {}, shops, links=links)
     rep = {}
-    copy_matches(cur, rep, shops, fid=fid)
+    copy_matches(cur, rep, shops, one_product=fid)
     cur.execute("SET LOCAL lock_timeout TO DEFAULT")
     return sum(r.get("changed") or 0 for r in rep["shops"].values())
 
@@ -1154,8 +1154,10 @@ def choose_size(cands, product, old_price):
     return None, "unclear"
 
 
-def copy_matches(cur, report, only=None, fid=None):
-    # fid = one product only (a link just saved on a card, mirror_links below); None = every product
+def copy_matches(cur, report, only=None, one_product=None):
+    # one_product = only this product (a link just saved on a card, mirror_links above); None = every product
+    # 2026-12-16: was called 'fid' like the loop variable below -> after the first shop the 15-minute sync took the
+    # last product for 'one product only' and removed the links of every other shop. Never reuse this name below.
     from db_triggers import COMPETITORS                # (label, prefix) - prefix = shop code in competitor.shops
     if not exists(cur, "competitor.listings"):
         raise RuntimeError("the new tables are not saved yet - open /newdb/run first")
@@ -1165,7 +1167,7 @@ def copy_matches(cur, report, only=None, fid=None):
         raise RuntimeError(f"unknown shop code(s): {unknown}. Codes: {codes}")
     have = columns(cur, "competitor_table")
     cur.execute("SELECT legacy_id, id, barcode, size_ml FROM core.products WHERE legacy_id IS NOT NULL"
-                + (" AND legacy_id = %s" if fid else ""), (fid,) if fid else None)
+                + (" AND legacy_id = %s" if one_product else ""), (one_product,) if one_product else None)
     products = {lid: (pid, (bc, ml)) for lid, pid, bc, ml in cur.fetchall()}
     pids = [p for p, _ in products.values()]
     report["shops"], details = {}, {}
@@ -1177,10 +1179,10 @@ def copy_matches(cur, report, only=None, fid=None):
         # this shop's listings: by exact link and by a forgiving link key
         sql, args = """SELECT id, url, size_ml, gtin, price_inc_vat FROM competitor.listings
                        WHERE shop_code = %s""", [shop]
-        if fid:                                        # one product: only the pages it needs (same key as url_key())
+        if one_product:                                # one product: only the pages it needs (same key as url_key())
             cur.execute(f"""SELECT {shop}_link, {f'{shop}_suggestion' if f'{shop}_suggestion' in have else 'NULL'},
                                    {f'{shop}_rejected' if f'{shop}_rejected' in have else 'NULL'}
-                              FROM competitor_table WHERE fi_record_id = %s""", (fid,))
+                              FROM competitor_table WHERE fi_record_id = %s""", (one_product,))
             link, suggestion, rej = cur.fetchone() or (None, None, None)
             keys = [url_key(u) for u in [link, suggestion] + (rej or "").split("\n") if text(u)]
             sql += """ AND rtrim(regexp_replace(regexp_replace(lower(btrim(url)), '^https?://', ''), '^www[.]', ''), '/')
@@ -1199,7 +1201,7 @@ def copy_matches(cur, report, only=None, fid=None):
             return f"{shop}_{c}" if f"{shop}_{c}" in have else "NULL"
         cur.execute(f"""SELECT fi_record_id, {shop}_link, {col('method')}, {col('score')}, {col('confirmed')},
                                {col('price')}, {col('suggestion')}, {col('rejected')} FROM competitor_table"""
-                    + (" WHERE fi_record_id = %s" if fid else ""), (fid,) if fid else None)
+                    + (" WHERE fi_record_id = %s" if one_product else ""), (one_product,) if one_product else None)
         new_matches, pending, rejected = {}, set(), set()
         st = {"links_in_old_table": 0, "linked": 0, "size_chosen_by": {}, "unclear_size_sent_to_ok_queue": 0,
               "link_not_in_shop_list": 0, "product_not_in_new_tables": 0, "suggestions_pending": 0,
@@ -1244,7 +1246,7 @@ def copy_matches(cur, report, only=None, fid=None):
 
         # make competitor.matches follow the old table (only rows that changed are written)
         cur.execute("SELECT product_id, listing_id, method, confirmed FROM competitor.matches WHERE shop_code = %s"
-                    + (" AND product_id = ANY(%s)" if fid else ""), (shop, pids) if fid else (shop,))
+                    + (" AND product_id = ANY(%s)" if one_product else ""), (shop, pids) if one_product else (shop,))
         old = {pid: (lid, m, c) for pid, lid, m, c in cur.fetchall()}
         gone = [pid for pid in old if pid not in new_matches]
         if gone:
@@ -1269,7 +1271,7 @@ def copy_matches(cur, report, only=None, fid=None):
                 [(a, b, shop) for a, b in rejected], template="(%s, %s, %s, 'imported', 'rejected', 'import', now())")
         cur.execute("""SELECT product_id, listing_id FROM competitor.match_suggestions
                        WHERE shop_code = %s AND status = 'pending'"""
-                    + (" AND product_id = ANY(%s)" if fid else ""), (shop, pids) if fid else (shop,))
+                    + (" AND product_id = ANY(%s)" if one_product else ""), (shop, pids) if one_product else (shop,))
         old_pending = set(cur.fetchall())
         stale = list(old_pending - pending)
         if stale:
@@ -1289,7 +1291,7 @@ def copy_matches(cur, report, only=None, fid=None):
         log(f"[NEWDB-MATCHES] {shop}: {st['linked']} linked, {st['suggestions_pending']} pending, "
             f"{st['rejected_links']} rejected, {st['changed']} rows changed")
     report["matches_details"] = details
-    if fid:                                            # one product: no totals over the whole table
+    if one_product:                                    # one product: no totals over the whole table
         return
     cur.execute("SELECT count(*), count(*) FILTER (WHERE confirmed) FROM competitor.matches")
     report["matches_total"], report["matches_confirmed"] = cur.fetchone()
