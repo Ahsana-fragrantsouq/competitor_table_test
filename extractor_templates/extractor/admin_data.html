@@ -398,6 +398,7 @@ async function saveToAirtable(button) {
       skuInput.dataset.original = data.sku;
     }
     button.remove();
+    if (data.existing) alert(`This item already has SKU ${data.sku}. No new product was made.`);   // QA FIX D7
   } catch (err) {
     alert(`Request failed: ${err.message}`);
     button.disabled = false;

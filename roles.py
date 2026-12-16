@@ -52,7 +52,7 @@ PERMISSION_HELP = {
     "crm.view": "CRM: Orders and Customers pages (WhatsApp log is not built yet)",
     "crm.edit": "Orders: type a payment reference",
     "crm.campaigns": "(CRM pages are not built yet)",
-    "extractor.use": "Photo extractor: every page and button",
+    "extractor.use": "Photo extractor: every page and button (deleting ALL its data at once: admins only)",
     "purchasing.edit": "(Purchasing pages are not built yet)",
     "users.manage": "Settings -> User management and Role management",
 }

@@ -979,6 +979,22 @@ def admin_create_sku():
     conn = _conn()
     try:
         cur = conn.cursor()
+        # QA FIX D7 (2026-12-16, user: "now fix D7 and D10 in test"): Generate SKU twice for the same item (two
+        # clicks, two tabs, two people, or the computer and the phone) made TWO products. The item is locked until
+        # this save is finished; if it already has a product of ours, that SKU is given back and nothing is made.
+        cur.execute("SELECT condition, matched_product_id, created_product_id FROM extractor.items WHERE id = %s FOR UPDATE",
+                    (row_id,))
+        item = cur.fetchone()
+        if not item:
+            conn.rollback()
+            return jsonify({"error": "This item is not there any more. Reload the page."}), 404
+        cur.execute("""SELECT sku FROM core.products WHERE id IN (%s, %s) AND status <> 'deleted' AND sku IS NOT NULL
+                        ORDER BY (id = %s) DESC LIMIT 1""", (item[1], item[2], item[1] or 0))   # same order as the list
+        has = cur.fetchone()
+        if has:
+            conn.rollback()
+            log(f"[EXTRACTOR] {g.get('user')}: item {row_id} already has SKU {has[0]} -> no new product")
+            return jsonify({"sku": has[0], "existing": True}), 200
         opts = Options(cur)
         _, brand_name = brand_of(cur, brand)                      # spelling as in Brands (or an alias of it)
         brand_name = brand_name or brand
@@ -989,9 +1005,7 @@ def admin_create_sku():
         if not sku:
             conn.rollback()
             return jsonify({"error": "no_prefix", "message": f"Brand '{brand_name}' has no SKU Prefix set."}), 404
-        cur.execute("SELECT condition FROM extractor.items WHERE id = %s", (row_id,))
-        row = cur.fetchone()
-        tester = bool(row and row[0] == "Tester")
+        tester = item[0] == "Tester"
         size = re.sub(r"(\d)\s*([A-Za-z]+)$", r"\1 \2", re.sub(r"\s+", " ", text(data.get("size")) or "")) or None
         v = {"brand": brand_name, "perfume_name": name, "size": size,
              "type": opts.concentration(data.get("concentration")), "category": opts.gender(data.get("gender")),
@@ -1059,7 +1073,13 @@ def admin_delete():
 @extractor_bp.route("/admin/clear-all", methods=["POST"])
 @admin_only
 def admin_clear_all():
-    """Every photo, item and correction removed (the physical shops stay). Needs the phrase DELETE ALL."""
+    """Every photo, item and correction removed (the physical shops stay). Needs the phrase DELETE ALL.
+    QA FIX D10 (2026-12-16, user: "now fix D7 and D10 in test"): admins only (permission 'users.manage'). Before,
+    every role with the photo extractor could do it. No button on the screens uses this link."""
+    import auth
+    if not auth.is_admin():
+        log(f"[EXTRACTOR] Refused: {g.get('user')} may not delete all extractor data (admins only)")
+        return jsonify({"error": "Only admins can delete all photo extractor data. Nothing was deleted."}), 403
     if (request.get_json(silent=True) or {}).get("confirm") != "DELETE ALL":
         return jsonify({"error": "Confirmation phrase did not match. Nothing was deleted."}), 400
     conn = _conn()
