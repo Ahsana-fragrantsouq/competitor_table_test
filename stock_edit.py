@@ -78,7 +78,13 @@ STOCK_JS = """  // ---- Edit our stock (admins only, stock_edit.py): Shopify fir
     document.getElementById("stkmsg-" + fi).textContent = "";
     document.getElementById("stkin-" + fi).focus();
   }
-  function stockClose(fi) { document.getElementById("stkbox-" + fi).hidden = true; }
+  function stockClose(fi) {                         // Cancel: nothing saved, the saved stock back in the box
+    // QA FIX N2 (2026-12-16, user: "yes, fix the Cancel bugs"): the cancelled number was still in the box next time
+    var input = document.getElementById("stkin-" + fi);
+    input.value = input.defaultValue;
+    document.getElementById("stkbox-" + fi).hidden = true;
+    document.getElementById("stkmsg-" + fi).textContent = "";
+  }
   async function stockSave(fi, btn) {
     var input = document.getElementById("stkin-" + fi), msg = document.getElementById("stkmsg-" + fi);
     var qty = input.value.trim();
@@ -90,6 +96,7 @@ STOCK_JS = """  // ---- Edit our stock (admins only, stock_edit.py): Shopify fir
       var d = await r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; });
       if (!d.ok) throw new Error(d.error || ("HTTP " + r.status));
       document.getElementById("stk-" + fi).textContent = "Stock " + d.qty;
+      input.defaultValue = d.qty;                  // the new saved stock (Cancel puts this one back)
       stockClose(fi);
       msg.className = "stk-msg ok"; msg.textContent = "Updated in Shopify: " + d.qty;
       console.log("[STOCK-EDIT] " + fi + ": stock " + d.qty);
