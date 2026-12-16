@@ -790,6 +790,7 @@ def extract():
 
         # saved at once, BEFORE any correction: "as the AI saw it" (old recorded_items). Each item gets its id,
         # which the screen sends back unchanged on Save.
+        batch_id = None
         try:
             conn = _conn()
             try:
@@ -804,13 +805,47 @@ def extract():
         except Exception as e:
             log(f"[EXTRACTOR] Warning: could not save the batch now (saved on Save instead): {e}")
 
-        return jsonify({"shop_name": shop_name, "item_count": len(items), "items": items, "image_url": image_url}), 200
+        return jsonify({"shop_name": shop_name, "item_count": len(items), "items": items, "image_url": image_url,
+                        "batch_id": batch_id}), 200                     # batch_id: for the Cancel button
     except json.JSONDecodeError:
         return jsonify({"error": "Model did not return valid JSON.", "raw_response": raw_text}), 502
     except anthropic.APIError as e:
         return jsonify({"error": f"Anthropic API error: {e}"}), 502
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@extractor_bp.route("/discard", methods=["POST"])
+def discard():
+    """Cancel button under a scan result. TEST SITE (2026-12-16, user: "at right add cancel button option to discard
+    entire image and result"): the photo (also in Cloudinary) and what the AI read are deleted. Items of this photo
+    that were already saved stay, and then their photo stays too. Body: {"batch_id"}. Only photos scanned on this
+    website (never the ones copied from the old app)."""
+    try:
+        batch_id = int((request.get_json(silent=True) or {})["batch_id"])
+    except (KeyError, ValueError, TypeError):
+        return jsonify({"error": "Missing or invalid 'batch_id'"}), 400
+    conn = _conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM extractor.batches WHERE id = %s AND uploaded_by IS NOT NULL FOR UPDATE", (batch_id,))
+        if not cur.fetchone():                                           # already discarded (second click, other tab)
+            conn.rollback()
+            return jsonify({"deleted": 0, "kept": 0, "photos": 0}), 200
+        cur.execute("DELETE FROM extractor.items WHERE batch_id = %s AND NOT saved", (batch_id,))
+        deleted = cur.rowcount
+        cur.execute("SELECT count(*) FROM extractor.items WHERE batch_id = %s", (batch_id,))
+        kept = cur.fetchone()[0]
+        photos = remove_empty_batches(cur, [batch_id])
+        conn.commit()
+        delete_photos(photos)
+        log(f"[EXTRACTOR] {g.get('user')}: discarded photo {batch_id}: {deleted} item(s) deleted, {kept} saved item(s) kept")
+        return jsonify({"deleted": deleted, "kept": kept, "photos": len(photos)}), 200
+    except Exception as e:
+        conn.rollback()
+        return jsonify({"error": str(e)}), 502
+    finally:
+        conn.close()
 
 
 @extractor_bp.route("/record", methods=["POST"])
