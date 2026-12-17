@@ -40,8 +40,9 @@ def log(*a):
 
 
 # ============================================================ SECTION 1: words
-# CRM menu (competitors_page.py NAV_HTML): (key, link, text). WhatsApp log comes in step 3.
-CRM_OPTIONS = [("crm-orders", "/orders", "Orders"), ("crm-customers", "/customers", "Customers")]
+# CRM menu (competitors_page.py NAV_HTML): (key, link, text)
+CRM_OPTIONS = [("crm-orders", "/orders", "Orders"), ("crm-customers", "/customers", "Customers"),
+               ("crm-whatsapp", "/whatsapp", "WhatsApp messages")]
 
 # value in the database -> (word on the page, colour)
 PAYMENT = {"pending": ("Pending", "gold"), "paid": ("Paid", "green"), "partially_paid": ("Partially paid", "gold"),

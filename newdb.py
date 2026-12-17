@@ -60,6 +60,9 @@ Links (open in the browser, ?secret=RUN_SECRET):
   /newdb-orders/test?secret=...     CRM step 1: Airtable Customers + Orders + Order line items -> crm.customers,
                                     sales.orders / order_lines / order_charges, then undone
   /newdb-orders/run?secret=...      same, SAVED. Safe to repeat. Deletes the packing slip PDFs copied earlier.
+  /newdb-leads/test?secret=...      CRM step 3: Airtable Customers + Lead table -> crm.customers, crm.leads,
+                                    crm.lead_products (page CRM -> WhatsApp messages), then undone
+  /newdb-leads/run?secret=...       same, SAVED. Safe to repeat: rows updated, never doubled.
   /newdb-sync/run?secret=...   copies the shop-list rows changed since the last check, now. The website also does
                                this by itself every 15 minutes (SECTION 3d; Render env NEWDB_SYNC=off stops it).
 
@@ -2257,7 +2260,7 @@ V2_TABLES = ["ops.users", "ops.settings", "ops.run_state", "core.brands", "core.
              "competitor.listings", "competitor.matches", "pricing.product_rules", "sales.bundles",
              "sales.bundle_items", "core.product_images", "extractor.batches", "extractor.items",
              "extractor.corrections", "crm.customers", "crm.customer_identities", "sales.orders",
-             "sales.order_lines", "sales.order_charges"]
+             "sales.order_lines", "sales.order_charges", "crm.leads", "crm.lead_products"]
 
 
 def counts(cur):
@@ -2280,7 +2283,8 @@ JOB_NAMES = {"all": "steps 1 + 2", "cost": "Airtable cost -> core.cost_history",
              "items": "step 6: Item Master -> core tables",
              "extractor": "step 6c: old photo extractor data -> extractor tables",
              "users": "role management: logins -> ops.users",
-             "orders": "CRM step 1: Airtable orders + customers -> sales.orders / crm.customers"}
+             "orders": "CRM step 1: Airtable orders + customers -> sales.orders / crm.customers",
+             "leads": "CRM step 3: Airtable Lead table + customers -> crm.leads / crm.customers"}
 
 
 def job(save, kind="all", shops=None):
@@ -2294,7 +2298,8 @@ def job(save, kind="all", shops=None):
     try:
         # Airtable is read BEFORE the database transaction opens (reading 9,600 records takes about a minute)
         airtable = (read_airtable_costs(report) if kind == "cost" else
-                    read_airtable_orders(report) if kind == "orders" else None)
+                    read_airtable_orders(report) if kind == "orders" else
+                    read_airtable_leads(report) if kind == "leads" else None)
         conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")
         cur = conn.cursor()
         # one run at a time across ALL website processes (the threading lock only covers one process)
@@ -2319,6 +2324,8 @@ def job(save, kind="all", shops=None):
             move_logins(cur, report)
         elif kind == "orders":
             copy_orders(cur, report, airtable, save)
+        elif kind == "leads":
+            copy_leads(cur, report, airtable)
         else:
             apply_migrations(cur, report)            # step 1 and step 2 in ONE transaction:
             copy_reference_data(cur, report)         # any error -> nothing at all is saved
@@ -2332,7 +2339,7 @@ def job(save, kind="all", shops=None):
                      "matches": "/newdb-matches/run", "compare": None,
                      "bundles": "/newdb-bundles/run", "items": "/newdb-items/run",
                      "extractor": "/newdb-extractor/run", "users": "/newdb-users/run",
-                     "orders": "/newdb-orders/run"}[kind]
+                     "orders": "/newdb-orders/run", "leads": "/newdb-leads/run"}[kind]
             report["result"] = (f"TEST OK - everything undone, nothing saved. Open {again} to save." if again
                                 else "DONE - comparison only, nothing changed")
         status["state"] = "done"
@@ -2510,6 +2517,7 @@ def at_get(path, params=None):
         r = requests.get("https://api.airtable.com/v0/" + path, headers={"Authorization": f"Bearer {token}"},
                          params=params or {}, timeout=60)
         if r.status_code == 429:                   # too many requests -> wait and try again
+            log("[NEWDB] Airtable: too many requests, waiting 30 seconds")
             time.sleep(30)
             continue
         return r
@@ -2755,11 +2763,17 @@ def unused_fields(records, used):
     return sorted(seen - set(used))
 
 
-def copy_orders(cur, report, data, save):
-    if not exists(cur, "core.products"):
-        raise RuntimeError("the new tables are not saved yet - open /newdb/run first")
-    apply_migrations(cur, report)                                 # db_v2/003: Shopify order no + packing slip
-    customers, orders, lines = data[AT_CUSTOMERS], data[AT_ORDERS], data[AT_LINES]
+def products_by_airtable_id(cur):
+    cur.execute("SELECT airtable_id, id FROM core.products WHERE airtable_id IS NOT NULL")
+    prod = dict(cur.fetchall())
+    cur.execute("SELECT legacy_id, id FROM core.products WHERE legacy_id IS NOT NULL")
+    for a, i in cur.fetchall():
+        prod.setdefault(a, i)
+    return prod
+
+
+def channel_finder(cur):
+    """channel(Airtable text, problems, label) -> our channel code; unknown names are collected in problems."""
     cur.execute("SELECT code FROM core.channels")
     channels = {r[0] for r in cur.fetchall()}
 
@@ -2771,7 +2785,12 @@ def copy_orders(cur, report, data, save):
         if not c:
             problems.setdefault(v, []).append(what)
         return c
+    return channel
 
+
+def copy_customers(cur, report, customers, channel):
+    """Airtable Customers -> crm.customers. Used by the orders copy and (2026-12-17) the WhatsApp messages copy.
+    Returns {Airtable record id: our customer id}, merged records included."""
     # ---- customers -> crm.customers (+ Amazon / Trendyol / eBay / Shopify ids -> crm.customer_identities)
     # 2026-12-11 (user chose "Merge into one"): customers with the same WhatsApp number are the same person -> ONE
     # customer is kept (the oldest Airtable record); the others' orders and platform ids go to it and their details
@@ -2853,6 +2872,16 @@ def copy_orders(cur, report, data, save):
                    "Customer Name", "Whatsapp number", "Mail id", "Address", "Acquired sales channel", "Amazon Id",
                    "Trendyol Id", "Ebay Customer ID", "Country code"]
                    + CUST_PHONE2 + CUST_TAGS + CUST_POINTS + CUST_SHOPIFY_ID)})
+    return cust_id
+
+
+def copy_orders(cur, report, data, save):
+    if not exists(cur, "core.products"):
+        raise RuntimeError("the new tables are not saved yet - open /newdb/run first")
+    apply_migrations(cur, report)                                 # db_v2/003: Shopify order no + packing slip
+    customers, orders, lines = data[AT_CUSTOMERS], data[AT_ORDERS], data[AT_LINES]
+    channel = channel_finder(cur)
+    cust_id = copy_customers(cur, report, customers, channel)
 
     # ---- order lines grouped by order (Airtable link "Order", else the order's channel order id)
     order_by_ext = {}
@@ -2953,11 +2982,7 @@ def copy_orders(cur, report, data, save):
     order_id = dict(got)
 
     # ---- lines -> sales.order_lines, line charges -> sales.order_charges (replaced on every copy)
-    cur.execute("SELECT airtable_id, id FROM core.products WHERE airtable_id IS NOT NULL")
-    prod = dict(cur.fetchall())
-    cur.execute("SELECT legacy_id, id FROM core.products WHERE legacy_id IS NOT NULL")
-    for a, i in cur.fetchall():
-        prod.setdefault(a, i)
+    prod = products_by_airtable_id(cur)
     cur.execute("SELECT id, product_name FROM core.products")
     prod_name = dict(cur.fetchall())
     ids = list(order_id.values())
@@ -3045,7 +3070,7 @@ def copy_orders(cur, report, data, save):
             "Amazon Product Name", "Trendyol Product Name", "Code", "Qty", "Rate", "Sub Total", "Tax Amount",
             "Shipping charge", "Sales Channel", "Order Date", "Customer"] + [c for c, _ in CHARGE_FIELDS])}
     delete_packing_slips(cur, report, save)                       # last: only when everything above went well
-    log(f"[NEWDB-ORDERS] {len(crow)} customers, {len(order_id)} orders, {len(lrow)} lines")
+    log(f"[NEWDB-ORDERS] {report['customers']['copied_or_updated']} customers, {len(order_id)} orders, {len(lrow)} lines")
 
 
 @newdb_bp.route("/newdb-orders/test")
@@ -3058,6 +3083,95 @@ def newdb_orders_test():
 def newdb_orders_run():
     """CRM step 1, saved (packing slips copied earlier are deleted from Cloudinary). Safe to repeat: rows updated, never doubled."""
     return start(save=True, kind="orders")
+
+
+# ============================================================ SECTION 3n: CRM step 3 - Airtable Lead table -> crm.leads
+# 2026-12-17 (user: "whatsapp messages - customer (when click that need to get customer's full details), last
+# communicated date, summary of latest communication, interested products, message created date, all time summary").
+# Airtable is only READ. The Customers are copied first, so a new WhatsApp customer is there to link to.
+# Safe to repeat: a lead is found again by its Airtable record id and updated; its interested products are replaced.
+# "Message created date" = Airtable "Lead created date" (crm.leads.created_at).
+# Not copied (not asked for): image_url, Last Attended by. A lead without a customer cannot be saved (design).
+AT_LEADS = "Lead table"
+LEAD_FIELDS = {"customer": "Customers", "last": "Last communicated date", "products": "Interested products",
+               "skus": "SKU (from Interested products)", "created": "Lead created date",
+               "summary": "Summery of last conversation", "all": "All time summary", "source": "Lead Source"}
+
+
+def read_airtable_leads(report):
+    data = {t: at_all(t) for t in (AT_LEADS, AT_CUSTOMERS)}       # leads first: their customers are then surely read
+    report["airtable_records_read"] = {t: len(v) for t, v in data.items()}
+    return data
+
+
+def copy_leads(cur, report, data):
+    if not exists(cur, "crm.leads"):
+        raise RuntimeError("the new tables are not saved yet - open /newdb/run first")
+    leads = data[AT_LEADS]
+    in_airtable = set(unused_fields(leads, []))
+    missing = [n for k, n in LEAD_FIELDS.items() if n not in in_airtable and k != "skus"]
+    if missing:                                                   # a renamed field must not empty the saved texts
+        raise RuntimeError(f"Airtable '{AT_LEADS}' has no field {missing} - was it renamed?")
+    cust_id = copy_customers(cur, report, data[AT_CUSTOMERS], channel_finder(cur))
+    prod = products_by_airtable_id(cur)
+
+    rows, links, no_customer, no_product, no_created, sources = [], {}, [], [], 0, {}
+    for rid, created, f in leads:
+        v = {k: f.get(n) for k, n in LEAD_FIELDS.items()}
+        cust = cust_id.get(first(v["customer"]) or "")
+        if not cust:
+            no_customer.append(f"{rid}: {text(f.get('Code')) or '(empty)'}")
+            continue
+        when = at_time(v["created"])
+        if not when:
+            no_created += 1
+            when = at_time(created) or "now"
+        source = (text(first(v["source"])) or "whatsapp").lower()
+        sources[source] = sources.get(source, 0) + 1
+        rows.append((cust, source, when, at_time(v["last"]), text(v["summary"]), text(v["all"]), rid))
+        wanted, skus = v["products"] or [], v["skus"] or []
+        for i, p in enumerate(wanted):
+            if p in prod:
+                links.setdefault(rid, set()).add(prod[p])
+            else:
+                no_product.append(str(skus[i]) if len(skus) == len(wanted) else p)
+    got = psycopg2.extras.execute_values(cur, """
+        INSERT INTO crm.leads (customer_id, source, created_at, last_contact_at, last_summary, all_time_summary,
+                               airtable_id, created_by) VALUES %s
+        ON CONFLICT (airtable_id) DO UPDATE SET
+          customer_id = EXCLUDED.customer_id, source = EXCLUDED.source, created_at = EXCLUDED.created_at,
+          last_contact_at = EXCLUDED.last_contact_at, last_summary = EXCLUDED.last_summary,
+          all_time_summary = EXCLUDED.all_time_summary
+        RETURNING airtable_id, id""", rows,
+        template="(%s, %s, %s::timestamptz, %s::timestamptz, %s, %s, %s, 'import')", fetch=True) if rows else []
+    lead_id = dict(got)
+    cur.execute("DELETE FROM crm.lead_products WHERE lead_id = ANY(%s)", (list(lead_id.values()),))
+    prow = [(lead_id[r], p) for r, ps in links.items() for p in sorted(ps)]
+    if prow:
+        psycopg2.extras.execute_values(cur, "INSERT INTO crm.lead_products (lead_id, product_id) VALUES %s", prow)
+    report["whatsapp_messages"] = {
+        "airtable_leads": len(leads), "copied_or_updated": len(lead_id), "by_source": sources,
+        "not_copied_no_customer": len(no_customer), "no_customer_examples": example(no_customer, 20),
+        "without_last_communicated_date": sum(1 for r in rows if not r[3]),
+        "without_latest_summary": sum(1 for r in rows if not r[4]),
+        "without_all_time_summary": sum(1 for r in rows if not r[5]),
+        "without_created_date_used_airtable_created_time": no_created,
+        "interested_products_saved": len(prow), "interested_products_not_in_item_master": len(no_product),
+        "not_in_item_master_examples": example(sorted(set(no_product)), 20),
+        "airtable_fields_not_copied": unused_fields(leads, LEAD_FIELDS.values())}
+    log(f"[NEWDB-LEADS] {len(lead_id)} WhatsApp messages, {len(prow)} interested products")
+
+
+@newdb_bp.route("/newdb-leads/test")
+def newdb_leads_test():
+    """CRM step 3: Airtable Customers + Lead table -> new tables, then undone (nothing saved)."""
+    return start(save=False, kind="leads")
+
+
+@newdb_bp.route("/newdb-leads/run")
+def newdb_leads_run():
+    """CRM step 3, saved. Safe to repeat: rows updated, never doubled."""
+    return start(save=True, kind="leads")
 
 
 @newdb_bp.route("/newdb-sync/run")
@@ -3083,7 +3197,8 @@ def newdb_status():
     try:
         conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")
         cur = conn.cursor()
-        for label, job_name in (("last_orders", JOB_NAMES["orders"]),
+        for label, job_name in (("last_whatsapp_messages", JOB_NAMES["leads"]),
+                                ("last_orders", JOB_NAMES["orders"]),
                                 ("last_logins", JOB_NAMES["users"]),
                                 ("last_extractor", JOB_NAMES["extractor"]),
                                 ("last_item_master", JOB_NAMES["items"]),

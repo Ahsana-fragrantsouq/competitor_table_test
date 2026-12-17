@@ -160,9 +160,9 @@ LIST_HTML = TOP_HTML + """
 </div></body></html>"""
 
 
-def show(html, cur, title, **values):
+def show(html, cur, title, menu="crm-customers", **values):
     import competitors_page                                  # here = no import loop
-    nav = competitors_page.render_nav("crm", "crm-customers", competitors_page.tab_counts(cur))
+    nav = competitors_page.render_nav("crm", menu, competitors_page.tab_counts(cur))
     return render_template_string(html, title=title, nav_html=nav, nav_css=competitors_page.NAV_CSS,
                                   crm_css=CRM_CSS, **values)
 
