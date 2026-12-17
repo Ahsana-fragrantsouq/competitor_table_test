@@ -6,6 +6,8 @@ communicated date, summary of latest communication, interested products, message
 
 Shows the Airtable "Lead table" copied by /newdb-leads/run (newdb.py SECTION 3n). Design tables: crm.leads,
 crm.lead_products. The customer's name opens their details page (customers.py). Latest communication first.
+Only leads with Lead Source = Whatsapp (2026-12-17, user: "yes show all whatsapp leads"): about half of the Airtable
+table is Abandoned cart / Notify me / Online store. Those are saved in crm.leads too, but not shown on this page.
 Nothing can be changed here: copying from Airtable again writes over it.
 
 Who: permission crm.view (Settings -> Role management).
@@ -37,10 +39,11 @@ def log(*a):
 
 # ============================================================ SECTION 1: read messages
 def where_sql(q):
-    """(WHERE ..., values) for the search box."""
+    """(WHERE ..., values): WhatsApp leads only, + the search box."""
+    only = "WHERE l.source = 'whatsapp'"
     q = q.strip()
     if not q:
-        return "", []
+        return only, []
     parts = ["c.name ILIKE %s", "c.email::text ILIKE %s", "l.last_summary ILIKE %s", "l.all_time_summary ILIKE %s",
              """EXISTS (SELECT 1 FROM crm.lead_products lp JOIN core.products p ON p.id = lp.product_id
                          WHERE lp.lead_id = l.id AND (p.sku ILIKE %s OR p.product_name ILIKE %s))"""]
@@ -49,7 +52,7 @@ def where_sql(q):
     if len(digits) >= 6 and re.match(r"^[\d\s()+-]+$", q):
         parts.append("c.phone_e164 LIKE %s OR c.phone2_e164 LIKE %s")
         params += ["%" + digits] * 2
-    return "WHERE (" + " OR ".join(parts) + ")", params
+    return only + " AND (" + " OR ".join(parts) + ")", params
 
 
 def find_messages(cur, q="", page=1):
