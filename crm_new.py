@@ -74,17 +74,15 @@ def whole(v):
     return int(s) if re.fullmatch(r"[0-9]{1,18}", s) else None
 
 
-def channel_of(cur, code):
-    if code:
-        cur.execute("SELECT 1 FROM core.channels WHERE code = %s", (code,))
-        if not cur.fetchone():
-            raise Wrong("This sales channel does not exist.")
+# Sales channels in both forms (2026-12-17, user's screenshot of the new order: "just keep these marked only", then
+# "same four in customer form too"). fragrantsouq.com = web_uae, the channel of all website orders from Airtable
+CHANNELS = [("amazon_ae", "Amazon"), ("web_uae", "fragrantsouq.com"), ("trendyol", "Trendyol"), ("whatsapp", "WhatsApp")]
+
+
+def channel_of(code):
+    if code and code not in dict(CHANNELS):
+        raise Wrong("Please choose a sales channel from the list.")
     return code
-
-
-def channels(cur):
-    cur.execute("SELECT code, name FROM core.channels ORDER BY name")
-    return [(r["code"], r["name"]) for r in cur.fetchall()]
 
 
 def save(work):
@@ -182,7 +180,7 @@ def customer_form():
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         cur.execute("SELECT DISTINCT unnest(tags) AS t FROM crm.customers ORDER BY 1")
         tags = [r["t"] for r in cur.fetchall()]
-        return show(CUSTOMER_HTML, cur, "Create new customer", channels=channels(cur), all_tags=tags,
+        return show(CUSTOMER_HTML, cur, "Create new customer", channels=CHANNELS, all_tags=tags,
                     for_order=request.args.get("for") == "order")
     finally:
         conn.close()
@@ -213,7 +211,7 @@ def add_customer(cur, b):
     if points is None or points > 10000000:
         raise Wrong("Loyalty points must be a whole number.")
     tags = list(dict.fromkeys(t.strip() for t in (txt(b, "tags") or "").split(",") if t.strip()))
-    ext, ext_ch = txt(b, "channel_id"), channel_of(cur, txt(b, "id_channel"))
+    ext, ext_ch = txt(b, "channel_id"), channel_of(txt(b, "id_channel"))
     if bool(ext) != bool(ext_ch):
         raise Wrong("Sales channel customer id needs both: the id and on which sales channel.")
     if ext:
@@ -223,7 +221,7 @@ def add_customer(cur, b):
         if r:
             raise Wrong(f"The sales channel customer id {ext} already belongs to {r['name'] or '(no name)'}.")
     row = {"name": name, "phone_e164": p1, "phone2_e164": p2, "email": email, "address_line": txt(b, "address", 500),
-           "acquired_channel": channel_of(cur, txt(b, "acquired")), "loyalty_points": points, "tags": tags}
+           "acquired_channel": channel_of(txt(b, "acquired")), "loyalty_points": points, "tags": tags}
     cur.execute("""INSERT INTO crm.customers (name, phone_e164, phone2_e164, email, address_line, acquired_channel,
                                               loyalty_points, tags, created_by)
                    VALUES (%(name)s, %(phone_e164)s, %(phone2_e164)s, %(email)s, %(address_line)s, %(acquired_channel)s,
@@ -353,7 +351,7 @@ def order_form():
             cur.execute("SELECT id, name, phone_e164 AS phone FROM crm.customers WHERE id = %s", (cid,))
             r = cur.fetchone()
             chosen = {"id": r["id"], "label": customer_label(r)} if r else None
-        return show(ORDER_HTML, cur, "Create new order", "crm-orders", channels=channels(cur), chosen=chosen,
+        return show(ORDER_HTML, cur, "Create new order", "crm-orders", channels=CHANNELS, chosen=chosen,
                     today=datetime.now(timezone(timedelta(hours=4))).date().isoformat(),        # UAE day
                     payments=[(k, v[0]) for k, v in PAYMENT.items()], shippings=[(k, v[0]) for k, v in SHIPPING.items()])
     finally:
@@ -393,8 +391,8 @@ def order_find():
 
 
 def add_order(cur, b):
-    channel = channel_of(cur, txt(b, "channel"))
-    if not channel:
+    channel = txt(b, "channel")
+    if channel not in dict(CHANNELS):
         raise Wrong("Please choose the sales channel.")
     ordered, ship_by = day(b.get("order_date"), "Order date"), day(b.get("ship_by"), "Shipping date")
     if not ordered or ordered < date(2015, 1, 1):
