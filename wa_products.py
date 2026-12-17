@@ -8,6 +8,8 @@ Fixed rules, no AI: a product = words written with capital letters that
   a) start with one of OUR brands (core.brands) and go on with a name            "Xerjoff Erba Pura"
   b) or have a perfume word / size in them                                       "Habanera Black 100ml EDP"
   c) or are exactly a perfume name of our Item Master, 2 words or more           "Erba Gold"
+  d) or stand in quotes / after "called" where the text says it is a product     "a perfume called 'Marriage'"
+     (added 2026-12-17, user's screenshot: a perfume 'Marriage' was asked for, but Interested products was empty)
 A brand alone ("asked about Creed") is not a product. The same product mentioned several times is shown once.
 
   SECTION 1  finder(brands, perfume_names) -> a function: text -> [product names], latest mentioned first
@@ -33,6 +35,22 @@ STOP = {"fragrant", "fragrantsouq", "fragrantsouq.com", "whatsapp", "tabby", "ta
         "sharjah", "uae", "agent", "customer", "order", "website", "i", "he", "she", "they", "it", "this", "no", "both", "stock",
         "mohammed", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "pdf", "url", "http", "https"}
 ABBREVIATION = {"no.", "st.", "mr.", "mrs.", "dr.", "vol.", "n."}
+# rule d: a name in quotes. Most quotes are chat ('Okay', 'Thank you'), so the words next to it must say it is a product
+QUOTED = re.compile(r"(?<!\w)['\"‘“]([^\W_](?:[^'\"‘’“”\n]|['’](?=\w)){1,60}?)[.,;:!?]?['\"’”](?!\w)")
+THING = r"(?:perfumes?|fragrances?|scents?|colognes?|products?)"
+SAYS_PRODUCT = re.compile(r"(?:\b" + THING + r"(?: (?:is|was))?(?: (?:called|named|titled))?"
+                          r"|\b(?:availability|prices?|cost|units?|bottles?) (?:of|for)(?: the| a)?"
+                          r"|\b(?:ask\w*|inquir\w*|enquir\w*)(?: \w+)? about(?: the| a)?"
+                          r"|\b(?:interest|interested) in(?: the| a)?"
+                          r"|\b(?:business|shop|store|agent|they) (?:carries|carry|sells?|stocks?)(?: the| a)?"
+                          r"|\bproducts including|\bpayment link for|\bsearched for|\bintent to (?:order|buy)|\bif they meant),? ?$", re.I)
+PRODUCT_AFTER = re.compile(r"\s(?:" + THING + r"\b|(?:is|was) (?:available|out of stock|in stock)\b|(?:is |was )?priced at\b)", re.I)
+LIKELY = re.compile(r"\s?\((?:likely|possibly|probably)", re.I)       # 'Channel' (likely Chanel): not sure, so not shown
+AND_ALSO = re.compile(r"^,?\s?(?:and|or|,)?\s?$", re.I)
+CALLED = re.compile(r"\b(?:perfume|fragrance|scent|cologne)s? (?:called|named) (?=[A-Z])")
+CHAT = {"ok", "okay", "yes", "hello", "hi", "thanks", "thank", "you", "this", "that", "these", "available", "price", "prices", "pricee",
+        "sure", "done", "please", "pls", "how", "what", "where", "when", "which", "why", "need", "want", "have", "my", "delivery",
+        "location", "number", "num", "per", "buy", "discount", "code", "offer", "offers", "sale", "free", "catalogue", "catalog", "any", "your"}
 BRANDS_NOT_USED = {"test", "test brand"}
 
 
@@ -114,10 +132,35 @@ def finder(brands, perfume_names):
             return [name]
         return [name] if rest and " ".join(words(name)) in known else []
 
+    def is_name(name):
+        """a quoted text that can be a perfume: no chat words, and more than only a brand"""
+        w = words(name)
+        rest = [x for x in w if x not in NOISE and not re.fullmatch(r"\d+(ml)?", x)]
+        return bool(rest) and len(w) <= 9 and not (set(w) & (CHAT | STOP)) and simple(name).strip() not in names
+
+    def quoted(text):
+        """rule d -> [(place in the text, name)]"""
+        out, last = [], None                                      # last = where the quoted product before this one ended
+        for m in QUOTED.finditer(text):
+            before, name = text[max(0, m.start() - 60):m.start()], tidy(m.group(1))
+            ok = (SAYS_PRODUCT.search(before) or PRODUCT_AFTER.match(text, m.end())
+                  or (last is not None and AND_ALSO.match(text[last:m.start()])))     # 'Imagination' and 'Meteor'
+            if ok and not LIKELY.match(text, m.end()) and name[:1].isupper() and is_name(name):
+                out.append((m.start(), name))
+                last = m.end()
+        for m in CALLED.finditer(text):                           # a perfume called Marriage (no quotes)
+            piece = next(spans(text[m.end():m.end() + 80]), None)
+            name = clean(text[m.end():m.end() + 80], piece) if piece and piece[0][1] == 0 else ""
+            if name and is_name(name):
+                out.append((m.end(), name))
+        return out
+
     def find(text):
         found = []                                                # [(words, sizes, name)]
-        for piece in spans(text or ""):
-            for name in products_in(text, piece):
+        text = text or ""
+        places = [(piece[0][1], products_in(text, piece)) for piece in spans(text)] + [(at, [name]) for at, name in quoted(text)]
+        for _, here in sorted(places, key=lambda x: x[0]):
+            for name in here:
                 sizes = set(SIZE.findall(name))
                 key = {w for w in words(SIZE.sub(" ", name)) if w not in NOISE}
                 for i, (k, s, n) in enumerate(found):
