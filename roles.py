@@ -50,7 +50,7 @@ PERMISSION_HELP = {
                   "Brands: Create new + Refresh, Change history",
     "bundles.edit": "Bundles: Create / Edit / Delete, load from Airtable, Create in website, description",
     "crm.view": "CRM: Orders, Customers and WhatsApp messages pages",
-    "crm.edit": "Orders: type a payment reference",
+    "crm.edit": "Create new order, Create new customer, type a payment reference",
     "crm.campaigns": "(CRM pages are not built yet)",
     "extractor.use": "Photo extractor: every page and button (deleting ALL its data at once: admins only)",
     "purchasing.edit": "(Purchasing pages are not built yet)",

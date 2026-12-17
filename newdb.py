@@ -2798,6 +2798,10 @@ def copy_customers(cur, report, customers, channel):
     cr = report["customers"] = {}
     cur.execute("SELECT airtable_id, phone_e164 FROM crm.customers WHERE phone_e164 IS NOT NULL")
     phone_owner = {p: a for a, p in cur.fetchall()}
+    # 2026-12-17: customers made on the website (crm_new.py) have no Airtable id. The same WhatsApp number in Airtable is
+    # the same person ("Merge into one"): the orders and ids go to our customer, whose details stay as typed
+    cur.execute("SELECT phone_e164, id FROM crm.customers WHERE phone_e164 IS NOT NULL AND airtable_id IS NULL")
+    made_here, here = dict(cur.fetchall()), {}
     unknown_channel, bad_phone, same_phone, merged, idents = {}, [], [], [], []
     keep, alias, by_phone = {}, {}, {}                            # alias: merged Airtable id -> kept Airtable id
     for rid, created, f in sorted(customers, key=lambda c: c[1] or ""):          # oldest first
@@ -2822,6 +2826,9 @@ def copy_customers(cur, report, customers, channel):
                 idents.append((rid, ch, text(first(f.get(field)))))
         if text(first(pick(f, CUST_SHOPIFY_ID))):
             idents.append((rid, "web_uae", text(first(pick(f, CUST_SHOPIFY_ID)))))
+        if phone in made_here:
+            here[rid] = made_here[phone]
+            continue
         k = by_phone.get(phone) if phone else None
         if k:                                                     # same number as an older customer -> merge
             alias[rid] = k
@@ -2855,11 +2862,13 @@ def copy_customers(cur, report, customers, channel):
     cust_id = dict(got)
     for rid, k in alias.items():                                  # merged records -> the kept customer
         cust_id[rid] = cust_id[k]
+    cust_id.update(here)
     idents = list({(ch, ext): (cust_id[r], ch, ext) for r, ch, ext in idents}.values())
     got = psycopg2.extras.execute_values(cur, """
         INSERT INTO crm.customer_identities (customer_id, channel_code, external_id) VALUES %s
         ON CONFLICT (channel_code, external_id) DO NOTHING RETURNING 1""", idents, fetch=True) if idents else []
     cr.update({"airtable_customers": len(customers), "copied_or_updated": len(crow),
+               "same_person_as_a_customer_made_on_the_website": len(here),
                "merged_same_whatsapp_number": len(merged), "merged_examples": example(merged, 20),
                "platform_ids_saved": len(got),
                "platform_ids_already_used_by_another_customer": len(idents) - len(got),

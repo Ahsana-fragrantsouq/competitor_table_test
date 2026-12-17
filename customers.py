@@ -10,7 +10,8 @@ On the list (2026-12-17, user: "in customers add chat link (by clicking that ope
 now while clicking customer name opens order history change that to clicking order history link"): the name is plain text,
 "Order history" opens /customers/<id>, "Chat" opens the customer's card on the WhatsApp messages page. A customer without
 orders / without WhatsApp messages does not get that link.
-Nothing can be changed here: copying from Airtable again writes over the customer details.
+"Create new customer" opens crm_new.py (2026-12-17). Customers from Airtable cannot be changed here: copying from
+Airtable again writes over their details.
 
 Who: permission crm.view (Settings -> Role management).
 
@@ -138,6 +139,7 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 
 LIST_HTML = TOP_HTML + """
 <style>.links{display:flex;gap:20px;margin:6px 0 12px;font-size:15px} .links a{color:var(--gold);padding:4px 0}</style>
+{% if can('crm.edit') %}<div style="margin:14px 0 0"><a class="pbtn" style="display:inline-block" href="/customers/new">+ Create new customer</a></div>{% endif %}
 <form class="bar" method="get" action="/customers">
   <input name="q" value="{{ q }}" aria-label="Search customers"
          placeholder="Search name, phone, email, address, sales channel customer id">

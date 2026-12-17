@@ -190,6 +190,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 <div class="empty"><b>The orders are not copied from Airtable yet.</b><br>
   They appear here after <code>/newdb-orders/run</code> has finished.</div>
 {% else %}
+{# 2026-12-17: crm_new.py #}{% if can('crm.edit') %}<div style="margin:14px 0 0"><a class="pbtn" style="display:inline-block" href="/orders/new">+ Create new order</a></div>{% endif %}
 <form class="bar" method="get" action="/orders">
   <input name="q" value="{{ q }}" aria-label="Search orders"
          placeholder="Search order no, channel order id, customer, phone, email, SKU, product, payment reference">
