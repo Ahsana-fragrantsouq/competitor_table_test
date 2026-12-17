@@ -138,7 +138,8 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 """
 
 LIST_HTML = TOP_HTML + """
-<style>.links{display:flex;gap:20px;margin:6px 0 12px;font-size:15px} .links a{color:var(--gold);padding:4px 0}</style>
+<style>/* 2026-12-17, user (screenshot): both links at the bottom of the card */
+ .links{display:flex;gap:20px;margin:12px 0 0;font-size:15px} .links a{color:var(--gold);padding:4px 0}</style>
 <form class="bar" method="get" action="/customers">
   <input name="q" value="{{ q }}" aria-label="Search customers"
          placeholder="Search name, phone, email, address, sales channel customer id">
@@ -156,10 +157,10 @@ LIST_HTML = TOP_HTML + """
 <div class="card">
   <div class="titlerow"><div class="title">{{ c.name or '(no name)' }}</div>
     <div class="cust">{% if c.orders %}{{ c.orders }} order{{ '' if c.orders == 1 else 's' }}, last {{ c.last_order.strftime('%d %b %Y') }}{% else %}No orders{% endif %}</div></div>
+  {{ facts(c) }}
   {% if c.orders or c.has_chat %}<div class="links">
     {% if c.orders %}<a href="/customers/{{ c.id }}">Order history</a>{% endif %}
     {% if c.has_chat %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}</div>{% endif %}
-  {{ facts(c) }}
 </div>
 {% else %}<div class="empty">No customers found.</div>
 {% endfor %}
