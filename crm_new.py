@@ -16,7 +16,7 @@ Who: permission crm.edit (Settings -> Role management).
 Where things are:
   SECTION 1  small helpers  -> text, money, errors, save()
   SECTION 2  new customer   -> CUSTOMER_HTML, GET + POST /customers/new, POST /customers/remove
-  SECTION 3  new order      -> ORDER_HTML, GET + POST /orders/new, GET /orders/find (search customer / product)
+  SECTION 3  new order      -> ORDER_HTML, GET + POST /orders/new, POST /orders/remove, GET /orders/find (search)
 """
 
 import re
@@ -419,6 +419,16 @@ def order_find():
     return jsonify({"found": found})
 
 
+def customer_totals(cur, cid):
+    """Number of orders, spent, first and last order of one customer: same rule as the Airtable copy."""
+    if cid:
+        cur.execute("""UPDATE crm.customers c SET first_order_at = s.first_at, last_order_at = s.last_at, orders_count = s.n,
+                              total_spent = s.spent
+                         FROM (SELECT min(order_date) first_at, max(order_date) last_at, count(*) n, COALESCE(sum(total), 0) spent
+                                 FROM sales.orders WHERE customer_id = %s AND payment_status <> 'voided'
+                                  AND fulfillment_status <> 'cancelled') s WHERE c.id = %s""", (cid, cid))
+
+
 def add_order(cur, b):
     channel = txt(b, "channel")
     if channel not in dict(CHANNELS):
@@ -464,8 +474,11 @@ def add_order(cur, b):
     if subtotal + ship_charge >= 10 ** 9:
         raise Wrong("The order total is too high.")
     cur.execute("SELECT pg_advisory_xact_lock(hashtext('crm-new-order-number'))")      # one at a time = no number twice
-    cur.execute("""SELECT COALESCE(max(substr(order_number, 3)::int), 0) + 1 AS n FROM sales.orders
-                   WHERE order_number ~ '^N-[0-9]{1,8}$'""")
+    cur.execute("""SELECT COALESCE(max(substr(no, 3)::int), 0) + 1 AS n
+                     FROM (SELECT order_number AS no FROM sales.orders
+                           UNION ALL SELECT old_values->>'order_number' FROM ops.audit_log      -- number of a removed order
+                                      WHERE table_name = 'sales.orders' AND action = 'delete') x
+                    WHERE no ~ '^N-[0-9]{1,8}$'""")
     number = f"N-{cur.fetchone()['n']}"
     row = {"order_number": number, "channel_code": channel, "external_order_id": ext, "shopify_order_no": txt(b, "shopify_no", 50),
            "customer_id": cid, "order_date": f"{ordered} 00:00:00+04", "ship_by": ship_by, "subtotal": subtotal,
@@ -483,12 +496,7 @@ def add_order(cur, b):
     if ref:                                                       # kept like on the Orders page (save_payment_reference)
         cur.execute("""INSERT INTO sales.payments (order_id, method, amount, paid_at, reference, created_by)
                        SELECT id, 'unknown', total, order_date, %s, %s FROM sales.orders WHERE id = %s""", (ref, g.get("user"), oid))
-    if cid:                                                       # customer totals, same rule as the Airtable copy
-        cur.execute("""UPDATE crm.customers c SET first_order_at = s.first_at, last_order_at = s.last_at, orders_count = s.n,
-                              total_spent = s.spent
-                         FROM (SELECT min(order_date) first_at, max(order_date) last_at, count(*) n, COALESCE(sum(total), 0) spent
-                                 FROM sales.orders WHERE customer_id = %s AND payment_status <> 'voided'
-                                  AND fulfillment_status <> 'cancelled') s WHERE c.id = %s""", (cid, cid))
+    customer_totals(cur, cid)
     audit.write(cur, "sales.orders", oid, None, {**row, "payment_reference": ref,
                                                  "products": "; ".join(f"{x[4]} x {x[2]} at {x[5]}" for x in lines)})
     log(f"[CRM-NEW] {g.get('user')} created order {number} (id {oid}), {len(lines)} lines")
@@ -498,6 +506,36 @@ def add_order(cur, b):
 @crm_new_bp.post("/orders/new")
 def order_save():
     return save(add_order)
+
+
+def remove_order(cur, b):
+    """Remove button on an order card (2026-12-17, user: "add remove button in each order card too"). Its product lines,
+    charges and payment reference go too; the customer stays. The Change history row keeps the details; copying from
+    Airtable reads it and does not bring the order back (newdb.copy_orders). Shopify, Airtable and stock: not changed."""
+    oid = whole(b.get("id"))
+    cur.execute("""SELECT order_number, channel_code, external_order_id, shopify_order_no, customer_id, order_date, ship_by, subtotal,
+                          shipping_charged, total, payment_status, payment_mode, fulfillment_status, airtable_id
+                     FROM sales.orders WHERE id = %s FOR UPDATE""", (oid,))
+    r = cur.fetchone()
+    if not r:
+        raise Wrong("This order is not in the list any more. Please refresh the page.")
+    cur.execute("""SELECT (SELECT string_agg(qty || ' x ' || COALESCE(sku, title) || ' at ' || unit_price, '; ' ORDER BY id)
+                             FROM sales.order_lines WHERE order_id = %s) AS products,
+                          (SELECT string_agg(reference, '; ' ORDER BY id) FROM sales.payments WHERE order_id = %s) AS payment_reference""",
+                (oid, oid))
+    if not audit.write(cur, "sales.orders", oid, {**r, **cur.fetchone()}, None):
+        raise Wrong("The change history could not be written, so nothing was removed. Please try again.")
+    cur.execute("DELETE FROM sales.payments WHERE order_id = %s", (oid,))
+    cur.execute("UPDATE crm.leads SET converted_order_id = NULL WHERE converted_order_id = %s", (oid,))
+    cur.execute("DELETE FROM sales.orders WHERE id = %s", (oid,))          # its lines and charges go with it
+    customer_totals(cur, r["customer_id"])
+    log(f"[CRM-NEW] {g.get('user')} removed order {r['order_number']} (id {oid})")
+    return {"id": oid}
+
+
+@crm_new_bp.post("/orders/remove")
+def order_remove():
+    return save(remove_order)
 
 
 def init(connect):

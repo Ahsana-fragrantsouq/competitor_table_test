@@ -140,9 +140,7 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 LIST_HTML = TOP_HTML + """
 <style>/* 2026-12-17, user (screenshots): links at the bottom of the card, Chat on the right (beside Remove) */
  .links{display:flex;align-items:center;gap:20px;margin:12px 0 0;font-size:15px} .links a{color:var(--gold);padding:4px 0}
- .links .right{display:flex;align-items:center;gap:20px;margin-left:auto}
- .remove{background:none;border:1px solid var(--line);border-radius:8px;color:var(--red);font-size:14px;padding:6px 14px;cursor:pointer}
- .remove:hover{border-color:var(--red)}</style>
+ .links .right{display:flex;align-items:center;gap:20px;margin-left:auto}</style>
 <form class="bar" method="get" action="/customers">
   <input name="q" value="{{ q }}" aria-label="Search customers"
          placeholder="Search name, phone, email, address, sales channel customer id">

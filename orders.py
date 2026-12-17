@@ -173,6 +173,10 @@ CRM_CSS = """
  .pager{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:var(--muted)}
  .pbtn{background:#f2d675;color:#1c1b19;text-decoration:none;border-radius:12px;padding:12px 18px;font-weight:600}
  .pbtn.off{visibility:hidden}
+ .remove{background:none;border:1px solid var(--line);border-radius:8px;color:var(--red);font-size:14px;padding:6px 14px;cursor:pointer}
+ .remove:hover{border-color:var(--red)}
+ .foot{position:relative} .foot>.remove{position:absolute;right:0;top:8px} .foot summary{min-height:28px;padding-top:4px}
+ .foot>p.cust{min-height:36px;margin:12px 90px 0 0;padding-top:4px}
  /* 2026-12-17, user (screenshot): "move to marked area" = Create new button on the right, above the first card */
  .inforow{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap} .info a.pbtn{color:#1c1b19}
 """
@@ -226,6 +230,9 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
         <div class="said" role="status"></div>
       {% else %}{{ o.payment_reference or '-' }}{% endif %}</dd></div>
   </dl>
+  <div class="foot">
+  {% if can('crm.edit') %}<button type="button" class="remove" data-id="{{ o.id }}" data-name="{{ o.order_number or '(no number)' }}"
+    data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}">Remove</button>{% endif %}
   {% if o.lines %}
   <details class="items"><summary>{{ o.pieces }} item{{ '' if o.pieces == 1 else 's' }}</summary>
     <div class="scroll"><table><tr><th>SKU</th><th>Product</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr>
@@ -233,6 +240,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
       <td class="num">{{ '{:,.2f}'.format(l.unit_price) }}</td><td class="num">{{ '{:,.2f}'.format(l.line_total) }}</td></tr>{% endfor %}
     </table></div></details>
   {% else %}<p class="cust">No order lines in Airtable.{% if o.airtable_products %} Product: {{ o.airtable_products|join(', ') }}{% endif %}</p>{% endif %}
+  </div>
 </div>
 {% else %}
 <div class="empty">No orders found.</div>
@@ -245,6 +253,17 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 </div>{% endif %}
 <script>
   console.log("[ORDERS] {{ rows|length }} of {{ total }} orders shown, page {{ page }}");
+  document.querySelectorAll(".remove").forEach(function (b) {            // Remove an order (crm_new.py, 2026-12-17)
+    b.onclick = function () {
+      if (!confirm("Remove order " + b.dataset.name + " (" + b.dataset.total + ")? This cannot be undone. "
+                   + "Airtable, Shopify and the stock are not changed.")) return;
+      b.disabled = true; b.textContent = "Removing...";
+      fetch("/orders/remove", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: b.dataset.id})})
+        .then(function (r) { return r.json(); })
+        .then(function (x) { if (!x.ok) throw new Error(x.error); location.reload(); })
+        .catch(function (x) { alert("Not removed: " + x.message); b.disabled = false; b.textContent = "Remove"; });
+    };
+  });
   document.querySelectorAll("form.ref").forEach(function (f) {          // Save a payment reference
     f.addEventListener("submit", function (e) {
       e.preventDefault();

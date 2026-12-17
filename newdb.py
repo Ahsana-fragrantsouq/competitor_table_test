@@ -2906,8 +2906,14 @@ def copy_orders(cur, report, data, save):
     apply_migrations(cur, report)                                 # db_v2/003: Shopify order no + packing slip
     customers, orders, lines = data[AT_CUSTOMERS], data[AT_ORDERS], data[AT_LINES]
     channel = channel_finder(cur)
+    # 2026-12-17: orders removed with the Remove button (Change history) are not copied again
+    gone_orders, removed_orders = set(), 0
+    if exists(cur, "ops.audit_log"):
+        cur.execute("""SELECT old_values->>'airtable_id' FROM ops.audit_log WHERE table_name = 'sales.orders'
+                          AND action = 'delete' AND old_values->>'airtable_id' IS NOT NULL""")
+        gone_orders = {a for a, in cur.fetchall()}
     cust_id = copy_customers(cur, report, customers, channel,
-                             with_orders={c for _, _, f in orders for c in (f.get("Customer") or []) if isinstance(c, str)})
+                             with_orders={c for r, _, f in orders if r not in gone_orders for c in (f.get("Customer") or []) if isinstance(c, str)})
 
     # ---- order lines grouped by order (Airtable link "Order", else the order's channel order id)
     order_by_ext = {}
@@ -2932,6 +2938,9 @@ def copy_orders(cur, report, data, save):
     guessed, ebay_no_lines = [], []
     orow, pay_refs = [], {}
     for rid, created, f in orders:
+        if rid in gone_orders:
+            removed_orders += 1
+            continue
         label = f"{f.get('Order #') or ''} {text(f.get('Order ID')) or rid}".strip()
         my_lines = lines_of.get(rid, [])
         ch_txt = f.get("Sales Channel") or (my_lines and my_lines[0][1].get("Sales Channel"))
@@ -3073,6 +3082,7 @@ def copy_orders(cur, report, data, save):
                  GROUP BY customer_id) s
          WHERE c.id = s.customer_id""")
     orr.update({"airtable_orders": len(orders), "copied_or_updated": len(order_id), "not_copied": len(skipped),
+                "removed_on_the_website_not_copied": removed_orders,
                 "not_copied_examples": example(skipped, 20),
                 "orders_without_customer": sum(1 for r in orow if r[4] is None),
                 "orders_without_order_date_used_airtable_created_time": no_date,
