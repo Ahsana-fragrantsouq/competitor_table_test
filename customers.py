@@ -6,6 +6,10 @@ history, loyalty points, acquired sales channel, tag, sales channel customer id"
 
 Shows the customers copied from Airtable by /newdb-orders/run (newdb.py SECTION 3m). Design tables: crm.customers,
 crm.customer_identities (the customer's id on Amazon / Trendyol / eBay), sales.orders (order history).
+On the list (2026-12-17, user: "in customers add chat link (by clicking that opens to corresponding customer's chat card) and
+now while clicking customer name opens order history change that to clicking order history link"): the name is plain text,
+"Order history" opens /customers/<id>, "Chat" opens the customer's card on the WhatsApp messages page. A customer without
+orders / without WhatsApp messages does not get that link.
 Nothing can be changed here: copying from Airtable again writes over the customer details.
 
 Who: permission crm.view (Settings -> Role management).
@@ -75,7 +79,8 @@ def find_customers(cur, q="", channel="", tag="", page=1):
     total = cur.fetchone()["n"]
     page = min(page, max(1, -(-total // PER_PAGE)))
     cur.execute(f"""
-        SELECT {DETAILS}, COALESCE(o.n, 0) AS orders, (o.last AT TIME ZONE 'Asia/Dubai')::date AS last_order
+        SELECT {DETAILS}, COALESCE(o.n, 0) AS orders, (o.last AT TIME ZONE 'Asia/Dubai')::date AS last_order,
+               EXISTS (SELECT 1 FROM crm.leads l WHERE l.customer_id = c.id AND l.source = 'whatsapp') AS has_chat
           FROM crm.customers c
           LEFT JOIN core.channels ach ON ach.code = c.acquired_channel
           LEFT JOIN (SELECT customer_id, count(*) AS n, max(order_date) AS last FROM sales.orders GROUP BY 1) o
@@ -132,6 +137,7 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 """
 
 LIST_HTML = TOP_HTML + """
+<style>.links{display:flex;gap:20px;margin:6px 0 12px;font-size:15px} .links a{color:var(--gold);padding:4px 0}</style>
 <form class="bar" method="get" action="/customers">
   <input name="q" value="{{ q }}" aria-label="Search customers"
          placeholder="Search name, phone, email, address, sales channel customer id">
@@ -146,8 +152,11 @@ LIST_HTML = TOP_HTML + """
   {% if q or channel or tag %}<a href="/customers">Show all</a>{% endif %}</div>
 {% for c in rows %}
 <div class="card">
-  <div class="titlerow"><div class="title"><a href="/customers/{{ c.id }}">{{ c.name or '(no name)' }}</a></div>
+  <div class="titlerow"><div class="title">{{ c.name or '(no name)' }}</div>
     <div class="cust">{% if c.orders %}{{ c.orders }} order{{ '' if c.orders == 1 else 's' }}, last {{ c.last_order.strftime('%d %b %Y') }}{% else %}No orders{% endif %}</div></div>
+  {% if c.orders or c.has_chat %}<div class="links">
+    {% if c.orders %}<a href="/customers/{{ c.id }}">Order history</a>{% endif %}
+    {% if c.has_chat %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}</div>{% endif %}
   {{ facts(c) }}
 </div>
 {% else %}<div class="empty">No customers found.</div>

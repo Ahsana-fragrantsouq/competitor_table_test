@@ -11,6 +11,7 @@ linked in Airtable (crm.lead_products) are still copied, but not shown here.
 Shows the Airtable "Lead table" copied by /newdb-leads/run (newdb.py SECTION 3n). Design table: crm.leads. The customer's name opens their details page (customers.py). Latest communication first.
 Only leads with Lead Source = Whatsapp (2026-12-17, user: "yes show all whatsapp leads"): about half of the Airtable
 table is Abandoned cart / Notify me / Online store. Those are saved in crm.leads too, but not shown on this page.
+/whatsapp?customer=<id> shows only that customer's card: the "Chat" link on the Customers page (2026-12-17).
 Nothing can be changed here: copying from Airtable again writes over it.
 
 Who: permission crm.view (Settings -> Role management).
@@ -42,14 +43,16 @@ def log(*a):
 
 
 # ============================================================ SECTION 1: read messages
-def where_sql(q):
-    """(WHERE ..., values): WhatsApp leads only, + the search box."""
-    only = "WHERE l.source = 'whatsapp'"
+def where_sql(q, customer=None):
+    """(WHERE ..., values): WhatsApp leads only, + one customer (Chat link), + the search box."""
+    only, first = "WHERE l.source = 'whatsapp'", []
+    if customer is not None:
+        only, first = only + " AND l.customer_id = %s", [customer]
     q = q.strip()
     if not q:
-        return only, []
+        return only, first
     parts = ["c.name ILIKE %s", "c.email::text ILIKE %s", "l.last_summary ILIKE %s", "l.all_time_summary ILIKE %s"]
-    params = [like(q)] * 4
+    params = first + [like(q)] * 4
     digits = re.sub(r"\D", "", q).lstrip("0")                # 050 123 4567 finds +971501234567
     if len(digits) >= 6 and re.match(r"^[\d\s()+-]+$", q):
         parts.append("c.phone_e164 LIKE %s OR c.phone2_e164 LIKE %s")
@@ -57,9 +60,9 @@ def where_sql(q):
     return only + " AND (" + " OR ".join(parts) + ")", params
 
 
-def find_messages(cur, q="", page=1):
+def find_messages(cur, q="", page=1, customer=None):
     """(messages of this page, how many were found, page number really shown)"""
-    w, params = where_sql(q)
+    w, params = where_sql(q, customer)
     cur.execute(f"SELECT count(*) AS n FROM crm.leads l JOIN crm.customers c ON c.id = l.customer_id {w}", params)
     total = cur.fetchone()["n"]
     page = min(page, max(1, -(-total // PER_PAGE)))
@@ -87,7 +90,7 @@ MESSAGES_HTML = TOP_HTML + """
   <button type="submit">Go</button>
 </form>
 <div class="info"><b>{{ '{:,}'.format(total) }}</b> WhatsApp message{{ '' if total == 1 else 's' }}, latest communication first.
-  {% if q %}<a href="/whatsapp">Show all</a>{% endif %}</div>
+  {% if q or customer is not none %}<a href="/whatsapp">Show all</a>{% endif %}</div>
 {% for m in rows %}
 <div class="card">
   <div class="title"><a href="/customers/{{ m.customer_id }}">{{ m.customer or '(no name)' }}</a></div>
@@ -105,7 +108,7 @@ MESSAGES_HTML = TOP_HTML + """
   {% if m.all_time_summary %}<details class="items"><summary>All time summary</summary>
     <p class="said-text">{{ m.all_time_summary }}</p></details>{% endif %}
 </div>
-{% else %}<div class="empty">{% if q %}No WhatsApp messages found.{% else %}<b>The WhatsApp messages are not copied from Airtable yet.</b><br>
+{% else %}<div class="empty">{% if q or customer is not none %}No WhatsApp messages found.{% else %}<b>The WhatsApp messages are not copied from Airtable yet.</b><br>
   They appear here after <code>/newdb-leads/run</code> has finished.{% endif %}</div>
 {% endfor %}
 {% if pages > 1 %}<div class="pager">
@@ -123,16 +126,18 @@ def whatsapp_page():
         page = max(1, int(request.args.get("page", "1")))
     except ValueError:
         page = 1
+    customer = request.args.get("customer") or ""
+    customer = int(customer) if re.fullmatch(r"[0-9]{1,18}", customer) else None
 
     def link(p):
-        return "/whatsapp?" + urlencode({**({"q": q} if q else {}), "page": p})
+        return "/whatsapp?" + urlencode({**({"q": q} if q else {}), **({"customer": customer} if customer is not None else {}), "page": p})
     conn = _hooks["connect"]()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        rows, total, page = find_messages(cur, q, page)
+        rows, total, page = find_messages(cur, q, page, customer)
         log(f"[WHATSAPP] page shown to {g.get('user')}: {total} messages, page {page}")
         return show(MESSAGES_HTML, cur, "WhatsApp messages", "crm-whatsapp", rows=rows, total=total, page=page,
-                    link=link, q=q, pages=max(1, -(-total // PER_PAGE)))
+                    link=link, q=q, customer=customer, pages=max(1, -(-total // PER_PAGE)))
     finally:
         conn.close()
 
