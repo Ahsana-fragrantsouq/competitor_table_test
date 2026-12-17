@@ -2788,7 +2788,7 @@ def channel_finder(cur):
     return channel
 
 
-def copy_customers(cur, report, customers, channel):
+def copy_customers(cur, report, customers, channel, with_orders=()):
     """Airtable Customers -> crm.customers. Used by the orders copy and (2026-12-17) the WhatsApp messages copy.
     Returns {Airtable record id: our customer id}, merged records included."""
     # ---- customers -> crm.customers (+ Amazon / Trendyol / eBay / Shopify ids -> crm.customer_identities)
@@ -2802,6 +2802,17 @@ def copy_customers(cur, report, customers, channel):
     # the same person ("Merge into one"): the orders and ids go to our customer, whose details stay as typed
     cur.execute("SELECT phone_e164, id FROM crm.customers WHERE phone_e164 IS NOT NULL AND airtable_id IS NULL")
     made_here, here = dict(cur.fetchall()), {}
+    # 2026-12-17: customers removed with the Remove button (Change history) are not copied again, except when they have an
+    # order in Airtable (with_orders) or are saved again already
+    gone_ids, gone_phones, removed = set(), set(), []
+    if exists(cur, "ops.audit_log"):
+        cur.execute("""SELECT old_values->>'airtable_id', old_values->>'phone_e164' FROM ops.audit_log
+                       WHERE table_name = 'crm.customers' AND action = 'delete'""")
+        for a, p in cur.fetchall():
+            gone_ids.add(a)
+            gone_phones.add(p)
+    cur.execute("SELECT airtable_id FROM crm.customers WHERE airtable_id IS NOT NULL")
+    saved_ids = {a for a, in cur.fetchall()}
     unknown_channel, bad_phone, same_phone, merged, idents = {}, [], [], [], []
     keep, alias, by_phone = {}, {}, {}                            # alias: merged Airtable id -> kept Airtable id
     for rid, created, f in sorted(customers, key=lambda c: c[1] or ""):          # oldest first
@@ -2828,6 +2839,10 @@ def copy_customers(cur, report, customers, channel):
             idents.append((rid, "web_uae", text(first(pick(f, CUST_SHOPIFY_ID)))))
         if phone in made_here:
             here[rid] = made_here[phone]
+            continue
+        if ((rid in gone_ids or (phone and phone in gone_phones)) and rid not in with_orders and rid not in saved_ids
+                and phone not in phone_owner):
+            removed.append(rid)
             continue
         k = by_phone.get(phone) if phone else None
         if k:                                                     # same number as an older customer -> merge
@@ -2863,11 +2878,12 @@ def copy_customers(cur, report, customers, channel):
     for rid, k in alias.items():                                  # merged records -> the kept customer
         cust_id[rid] = cust_id[k]
     cust_id.update(here)
-    idents = list({(ch, ext): (cust_id[r], ch, ext) for r, ch, ext in idents}.values())
+    idents = list({(ch, ext): (cust_id[r], ch, ext) for r, ch, ext in idents if r in cust_id}.values())
     got = psycopg2.extras.execute_values(cur, """
         INSERT INTO crm.customer_identities (customer_id, channel_code, external_id) VALUES %s
         ON CONFLICT (channel_code, external_id) DO NOTHING RETURNING 1""", idents, fetch=True) if idents else []
     cr.update({"airtable_customers": len(customers), "copied_or_updated": len(crow),
+               "removed_on_the_website_not_copied": len(removed),
                "same_person_as_a_customer_made_on_the_website": len(here),
                "merged_same_whatsapp_number": len(merged), "merged_examples": example(merged, 20),
                "platform_ids_saved": len(got),
@@ -2890,7 +2906,8 @@ def copy_orders(cur, report, data, save):
     apply_migrations(cur, report)                                 # db_v2/003: Shopify order no + packing slip
     customers, orders, lines = data[AT_CUSTOMERS], data[AT_ORDERS], data[AT_LINES]
     channel = channel_finder(cur)
-    cust_id = copy_customers(cur, report, customers, channel)
+    cust_id = copy_customers(cur, report, customers, channel,
+                             with_orders={c for _, _, f in orders for c in (f.get("Customer") or []) if isinstance(c, str)})
 
     # ---- order lines grouped by order (Airtable link "Order", else the order's channel order id)
     order_by_ext = {}

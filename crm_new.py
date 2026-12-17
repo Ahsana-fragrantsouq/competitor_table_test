@@ -15,7 +15,7 @@ Who: permission crm.edit (Settings -> Role management).
 
 Where things are:
   SECTION 1  small helpers  -> text, money, errors, save()
-  SECTION 2  new customer   -> CUSTOMER_HTML, GET + POST /customers/new
+  SECTION 2  new customer   -> CUSTOMER_HTML, GET + POST /customers/new, POST /customers/remove
   SECTION 3  new order      -> ORDER_HTML, GET + POST /orders/new, GET /orders/find (search customer / product)
 """
 
@@ -157,8 +157,6 @@ CUSTOMER_HTML = TOP_HTML + FORM_CSS + """
   <label>Loyalty points<input name="points" type="number" min="0" max="10000000" step="1" value="0"></label>
   <label>Tag (several: put a comma between)<input name="tags" maxlength="200" autocomplete="off" list="taglist"></label>
   <label>Sales channel customer id<input name="channel_id" maxlength="200" autocomplete="off"></label>
-  <label>... on which sales channel<select name="id_channel"><option value="">-</option>
-    {% for k, v in channels %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
 </div><datalist id="taglist">{% for t in all_tags %}<option value="{{ t }}">{% endfor %}</datalist></div>
 <div class="save"><button class="pbtn" type="submit">Save customer</button><span id="said" role="status"></span></div>
 </form>
@@ -211,9 +209,10 @@ def add_customer(cur, b):
     if points is None or points > 10000000:
         raise Wrong("Loyalty points must be a whole number.")
     tags = list(dict.fromkeys(t.strip() for t in (txt(b, "tags") or "").split(",") if t.strip()))
-    ext, ext_ch = txt(b, "channel_id"), channel_of(txt(b, "id_channel"))
-    if bool(ext) != bool(ext_ch):
-        raise Wrong("Sales channel customer id needs both: the id and on which sales channel.")
+    # 2026-12-17, user: "why 2 sales channel" -> one list only: the id belongs to the acquired sales channel
+    ext, ext_ch = txt(b, "channel_id"), channel_of(txt(b, "acquired"))
+    if ext and not ext_ch:
+        raise Wrong("Please choose the acquired sales channel: the sales channel customer id belongs to it.")
     if ext:
         cur.execute("""SELECT c.name FROM crm.customer_identities i JOIN crm.customers c ON c.id = i.customer_id
                        WHERE i.channel_code = %s AND i.external_id = %s""", (ext_ch, ext))
@@ -221,7 +220,7 @@ def add_customer(cur, b):
         if r:
             raise Wrong(f"The sales channel customer id {ext} already belongs to {r['name'] or '(no name)'}.")
     row = {"name": name, "phone_e164": p1, "phone2_e164": p2, "email": email, "address_line": txt(b, "address", 500),
-           "acquired_channel": channel_of(txt(b, "acquired")), "loyalty_points": points, "tags": tags}
+           "acquired_channel": ext_ch, "loyalty_points": points, "tags": tags}
     cur.execute("""INSERT INTO crm.customers (name, phone_e164, phone2_e164, email, address_line, acquired_channel,
                                               loyalty_points, tags, created_by)
                    VALUES (%(name)s, %(phone_e164)s, %(phone2_e164)s, %(email)s, %(address_line)s, %(acquired_channel)s,
@@ -239,6 +238,36 @@ def add_customer(cur, b):
 @crm_new_bp.post("/customers/new")
 def customer_save():
     return save(add_customer)
+
+
+def remove_customer(cur, b):
+    """Remove button on a customer card (2026-12-17, user: "add remove button in each customer card").
+    A customer with orders is not removed (the orders would lose their customer). The WhatsApp messages of the customer
+    are removed too. The Change history row keeps the details; copying from Airtable reads it and does not bring the
+    customer back (newdb.copy_customers), unless the customer has an order there."""
+    cid = whole(b.get("id"))
+    cur.execute("""SELECT name, phone_e164, phone2_e164, email::text AS email, address_line, acquired_channel, loyalty_points,
+                          array_to_string(tags, ', ') AS tags, notes, airtable_id
+                     FROM crm.customers WHERE id = %s FOR UPDATE""", (cid,))
+    r = cur.fetchone()
+    if not r:
+        raise Wrong("This customer is not in the list any more. Please refresh the page.")
+    cur.execute("SELECT count(*) AS n FROM sales.orders WHERE customer_id = %s", (cid,))
+    n = cur.fetchone()["n"]
+    if n:
+        raise Wrong(f"{r['name'] or 'This customer'} has {n} order{'' if n == 1 else 's'}, so it cannot be removed.")
+    cur.execute("SELECT count(*) AS n FROM crm.leads WHERE customer_id = %s", (cid,))
+    chats = cur.fetchone()["n"]
+    if not audit.write(cur, "crm.customers", cid, {**r, "messages_removed": chats}, None):
+        raise Wrong("The change history could not be written, so nothing was removed. Please try again.")
+    cur.execute("DELETE FROM crm.customers WHERE id = %s", (cid,))
+    log(f"[CRM-NEW] {g.get('user')} removed customer {cid} and {chats} messages")
+    return {"id": cid}
+
+
+@crm_new_bp.post("/customers/remove")
+def customer_remove():
+    return save(remove_customer)
 
 
 # ============================================================ SECTION 3: new order

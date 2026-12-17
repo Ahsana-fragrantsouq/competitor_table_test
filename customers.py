@@ -139,7 +139,9 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 
 LIST_HTML = TOP_HTML + """
 <style>/* 2026-12-17, user (screenshot): both links at the bottom of the card */
- .links{display:flex;gap:20px;margin:12px 0 0;font-size:15px} .links a{color:var(--gold);padding:4px 0}</style>
+ .links{display:flex;gap:20px;margin:12px 0 0;font-size:15px} .links a{color:var(--gold);padding:4px 0}
+ .remove{margin-left:auto;background:none;border:1px solid var(--line);border-radius:8px;color:var(--red);font-size:14px;padding:6px 14px;cursor:pointer}
+ .remove:hover{border-color:var(--red)}</style>
 <form class="bar" method="get" action="/customers">
   <input name="q" value="{{ q }}" aria-label="Search customers"
          placeholder="Search name, phone, email, address, sales channel customer id">
@@ -158,9 +160,11 @@ LIST_HTML = TOP_HTML + """
   <div class="titlerow"><div class="title">{{ c.name or '(no name)' }}</div>
     <div class="cust">{% if c.orders %}{{ c.orders }} order{{ '' if c.orders == 1 else 's' }}, last {{ c.last_order.strftime('%d %b %Y') }}{% else %}No orders{% endif %}</div></div>
   {{ facts(c) }}
-  {% if c.orders or c.has_chat %}<div class="links">
+  {% if c.orders or c.has_chat or can('crm.edit') %}<div class="links">
     {% if c.orders %}<a href="/customers/{{ c.id }}">Order history</a>{% endif %}
-    {% if c.has_chat %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}</div>{% endif %}
+    {% if c.has_chat %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}
+    {% if can('crm.edit') %}<button type="button" class="remove" data-id="{{ c.id }}" data-name="{{ c.name or '(no name)' }}"
+      data-orders="{{ c.orders }}" data-chat="{{ 1 if c.has_chat else '' }}">Remove</button>{% endif %}</div>{% endif %}
 </div>
 {% else %}<div class="empty">No customers found.</div>
 {% endfor %}
@@ -169,6 +173,21 @@ LIST_HTML = TOP_HTML + """
   <span>Page {{ page }} of {{ pages }}</span>
   <a class="pbtn {{ '' if page < pages else 'off' }}" href="{{ link(page + 1) }}">Next →</a>
 </div>{% endif %}
+<script>
+  document.querySelectorAll(".remove").forEach(function (b) {            // Remove a customer (crm_new.py, 2026-12-17)
+    b.onclick = function () {
+      var d = b.dataset, n = Number(d.orders);
+      if (n) { alert(d.name + " has " + n + (n === 1 ? " order" : " orders") + ", so it cannot be removed."); return; }
+      if (!confirm("Remove the customer " + d.name + "?" + (d.chat ? " Their WhatsApp messages are removed too." : "")
+                   + " This cannot be undone. Airtable is not changed.")) return;
+      b.disabled = true; b.textContent = "Removing...";
+      fetch("/customers/remove", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: d.id})})
+        .then(function (r) { return r.json(); })
+        .then(function (x) { if (!x.ok) throw new Error(x.error); location.reload(); })
+        .catch(function (x) { alert("Not removed: " + x.message); b.disabled = false; b.textContent = "Remove"; });
+    };
+  });
+</script>
 </div></body></html>"""
 
 
