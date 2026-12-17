@@ -138,9 +138,10 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 """
 
 LIST_HTML = TOP_HTML + """
-<style>/* 2026-12-17, user (screenshot): both links at the bottom of the card */
- .links{display:flex;gap:20px;margin:12px 0 0;font-size:15px} .links a{color:var(--gold);padding:4px 0}
- .remove{margin-left:auto;background:none;border:1px solid var(--line);border-radius:8px;color:var(--red);font-size:14px;padding:6px 14px;cursor:pointer}
+<style>/* 2026-12-17, user (screenshots): links at the bottom of the card, Chat on the right (beside Remove) */
+ .links{display:flex;align-items:center;gap:20px;margin:12px 0 0;font-size:15px} .links a{color:var(--gold);padding:4px 0}
+ .links .right{display:flex;align-items:center;gap:20px;margin-left:auto}
+ .remove{background:none;border:1px solid var(--line);border-radius:8px;color:var(--red);font-size:14px;padding:6px 14px;cursor:pointer}
  .remove:hover{border-color:var(--red)}</style>
 <form class="bar" method="get" action="/customers">
   <input name="q" value="{{ q }}" aria-label="Search customers"
@@ -162,9 +163,9 @@ LIST_HTML = TOP_HTML + """
   {{ facts(c) }}
   {% if c.orders or c.has_chat or can('crm.edit') %}<div class="links">
     {% if c.orders %}<a href="/customers/{{ c.id }}">Order history</a>{% endif %}
-    {% if c.has_chat %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}
+    <span class="right">{% if c.has_chat %}<a href="/whatsapp?customer={{ c.id }}">Chat</a>{% endif %}
     {% if can('crm.edit') %}<button type="button" class="remove" data-id="{{ c.id }}" data-name="{{ c.name or '(no name)' }}"
-      data-orders="{{ c.orders }}" data-chat="{{ 1 if c.has_chat else '' }}">Remove</button>{% endif %}</div>{% endif %}
+      data-orders="{{ c.orders }}" data-chat="{{ 1 if c.has_chat else '' }}">Remove</button>{% endif %}</span></div>{% endif %}
 </div>
 {% else %}<div class="empty">No customers found.</div>
 {% endfor %}
