@@ -4,8 +4,11 @@ CRM -> WhatsApp messages  (/whatsapp)                  TEST SITE, 2026-12-17
 User (2026-12-17): "whatsapp messages - customer (when click that need to get customer's full details), last
 communicated date, summary of latest communication, interested products, message created date, all time summary".
 
-Shows the Airtable "Lead table" copied by /newdb-leads/run (newdb.py SECTION 3n). Design tables: crm.leads,
-crm.lead_products. The customer's name opens their details page (customers.py). Latest communication first.
+Interested products (2026-12-17, user: "take interested product from all time summary instead of airtable (no need of
+sku)"): the names are read out of the all time summary each time the page opens (rules: wa_products.py). The products
+linked in Airtable (crm.lead_products) are still copied, but not shown here.
+
+Shows the Airtable "Lead table" copied by /newdb-leads/run (newdb.py SECTION 3n). Design table: crm.leads. The customer's name opens their details page (customers.py). Latest communication first.
 Only leads with Lead Source = Whatsapp (2026-12-17, user: "yes show all whatsapp leads"): about half of the Airtable
 table is Abandoned cart / Notify me / Online store. Those are saved in crm.leads too, but not shown on this page.
 Nothing can be changed here: copying from Airtable again writes over it.
@@ -13,7 +16,7 @@ Nothing can be changed here: copying from Airtable again writes over it.
 Who: permission crm.view (Settings -> Role management).
 
 Where things are:
-  SECTION 1  read messages -> find_messages() (search + interested products)
+  SECTION 1  read messages -> find_messages() (search, interested products)
   SECTION 2  page          -> MESSAGES_HTML, GET /whatsapp
 The look is CRM_CSS in orders.py, the top of the page TOP_HTML / show() in customers.py.
 """
@@ -24,6 +27,7 @@ from urllib.parse import urlencode
 import psycopg2.extras
 from flask import Blueprint, g, request
 
+import wa_products
 from customers import TOP_HTML, show
 from orders import like
 
@@ -44,10 +48,8 @@ def where_sql(q):
     q = q.strip()
     if not q:
         return only, []
-    parts = ["c.name ILIKE %s", "c.email::text ILIKE %s", "l.last_summary ILIKE %s", "l.all_time_summary ILIKE %s",
-             """EXISTS (SELECT 1 FROM crm.lead_products lp JOIN core.products p ON p.id = lp.product_id
-                         WHERE lp.lead_id = l.id AND (p.sku ILIKE %s OR p.product_name ILIKE %s))"""]
-    params = [like(q)] * 6
+    parts = ["c.name ILIKE %s", "c.email::text ILIKE %s", "l.last_summary ILIKE %s", "l.all_time_summary ILIKE %s"]
+    params = [like(q)] * 4
     digits = re.sub(r"\D", "", q).lstrip("0")                # 050 123 4567 finds +971501234567
     if len(digits) >= 6 and re.match(r"^[\d\s()+-]+$", q):
         parts.append("c.phone_e164 LIKE %s OR c.phone2_e164 LIKE %s")
@@ -64,14 +66,15 @@ def find_messages(cur, q="", page=1):
     cur.execute(f"""
         SELECT l.id, l.customer_id, c.name AS customer, c.phone_e164 AS phone, l.last_summary, l.all_time_summary,
                (l.last_contact_at AT TIME ZONE 'Asia/Dubai')::date AS last_day,
-               (l.created_at AT TIME ZONE 'Asia/Dubai')::date AS created_day,
-               (SELECT json_agg(json_build_array(p.sku, p.product_name) ORDER BY p.product_name)
-                  FROM crm.lead_products lp JOIN core.products p ON p.id = lp.product_id
-                 WHERE lp.lead_id = l.id) AS products
+               (l.created_at AT TIME ZONE 'Asia/Dubai')::date AS created_day
           FROM crm.leads l JOIN crm.customers c ON c.id = l.customer_id
           {w} ORDER BY l.last_contact_at DESC NULLS LAST, l.created_at DESC, l.id DESC LIMIT %s OFFSET %s""",
                 params + [PER_PAGE, (page - 1) * PER_PAGE])
-    return cur.fetchall(), total, page
+    rows = [dict(r) for r in cur.fetchall()]
+    find = wa_products.from_database(cur)
+    for r in rows:
+        r["products"] = find(r["all_time_summary"])
+    return rows, total, page
 
 
 # ============================================================ SECTION 2: page
@@ -80,7 +83,7 @@ MESSAGES_HTML = TOP_HTML + """
  .lbl{color:var(--muted);font-size:13px;margin-top:12px}</style>
 <form class="bar" method="get" action="/whatsapp">
   <input name="q" value="{{ q }}" aria-label="Search WhatsApp messages"
-         placeholder="Search customer, phone, email, summary, SKU, product">
+         placeholder="Search customer, phone, email, product, summary">
   <button type="submit">Go</button>
 </form>
 <div class="info"><b>{{ '{:,}'.format(total) }}</b> WhatsApp message{{ '' if total == 1 else 's' }}, latest communication first.
@@ -94,7 +97,9 @@ MESSAGES_HTML = TOP_HTML + """
     <div><dt>Message created date</dt><dd>{{ m.created_day.strftime('%d %b %Y') }}</dd></div>
   </dl>
   <div class="lbl">Interested products</div>
-  {% for sku, name in m.products or [] %}<div class="said-text">{{ sku }} · {{ name }}</div>{% else %}<div class="said-text">-</div>{% endfor %}
+  {% for name in m.products[:8] %}<div class="said-text">{{ name }}</div>{% else %}<div class="said-text">-</div>{% endfor %}
+  {% if m.products|length > 8 %}<details class="items"><summary>{{ m.products|length - 8 }} more products</summary>
+    {% for name in m.products[8:] %}<div class="said-text">{{ name }}</div>{% endfor %}</details>{% endif %}
   <div class="lbl">Summary of latest communication</div>
   <p class="said-text">{{ m.last_summary or '-' }}</p>
   {% if m.all_time_summary %}<details class="items"><summary>All time summary</summary>
