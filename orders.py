@@ -173,6 +173,8 @@ CRM_CSS = """
  .pager{display:flex;justify-content:space-between;align-items:center;margin-top:16px;color:var(--muted)}
  .pbtn{background:#f2d675;color:#1c1b19;text-decoration:none;border-radius:12px;padding:12px 18px;font-weight:600}
  .pbtn.off{visibility:hidden}
+ /* 2026-12-17, user (screenshot): "move to marked area" = Create new button on the right, above the first card */
+ .inforow{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap} .info a.pbtn{color:#1c1b19}
 """
 
 # 2026-12-17, user: "in orders remove email id and add heading for sales channel" (searching by email still works)
@@ -190,7 +192,6 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 <div class="empty"><b>The orders are not copied from Airtable yet.</b><br>
   They appear here after <code>/newdb-orders/run</code> has finished.</div>
 {% else %}
-{# 2026-12-17: crm_new.py #}{% if can('crm.edit') %}<div style="margin:14px 0 0"><a class="pbtn" style="display:inline-block" href="/orders/new">+ Create new order</a></div>{% endif %}
 <form class="bar" method="get" action="/orders">
   <input name="q" value="{{ q }}" aria-label="Search orders"
          placeholder="Search order no, channel order id, customer, phone, email, SKU, product, payment reference">
@@ -199,8 +200,9 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
   {{ filter('shipping', 'Shipping status', 'All shipping statuses', shippings, shipping) }}
   <button type="submit">Go</button>
 </form>
-<div class="info"><b>{{ '{:,}'.format(total) }}</b> order{{ '' if total == 1 else 's' }}, newest first.
-  {% if q or channel or payment or shipping %}<a href="/orders">Show all</a>{% endif %}</div>
+<div class="info inforow"><span><b>{{ '{:,}'.format(total) }}</b> order{{ '' if total == 1 else 's' }}, newest first.
+  {% if q or channel or payment or shipping %}<a href="/orders">Show all</a>{% endif %}</span>
+  {% if can('crm.edit') %}<a class="pbtn" href="/orders/new">+ Create new order</a>{% endif %}</div>
 
 {% for o in rows %}
 <div class="card">

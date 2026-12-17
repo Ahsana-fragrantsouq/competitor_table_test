@@ -139,7 +139,6 @@ TOP_HTML = """<!doctype html><html><head><title>{{ title }} - CRM</title>
 
 LIST_HTML = TOP_HTML + """
 <style>.links{display:flex;gap:20px;margin:6px 0 12px;font-size:15px} .links a{color:var(--gold);padding:4px 0}</style>
-{% if can('crm.edit') %}<div style="margin:14px 0 0"><a class="pbtn" style="display:inline-block" href="/customers/new">+ Create new customer</a></div>{% endif %}
 <form class="bar" method="get" action="/customers">
   <input name="q" value="{{ q }}" aria-label="Search customers"
          placeholder="Search name, phone, email, address, sales channel customer id">
@@ -150,8 +149,9 @@ LIST_HTML = TOP_HTML + """
     {% for t in all_tags %}<option{{ ' selected' if t == tag }}>{{ t }}</option>{% endfor %}</select>
   <button type="submit">Go</button>
 </form>
-<div class="info"><b>{{ '{:,}'.format(total) }}</b> customer{{ '' if total == 1 else 's' }}, latest order first.
-  {% if q or channel or tag %}<a href="/customers">Show all</a>{% endif %}</div>
+<div class="info inforow"><span><b>{{ '{:,}'.format(total) }}</b> customer{{ '' if total == 1 else 's' }}, latest order first.
+  {% if q or channel or tag %}<a href="/customers">Show all</a>{% endif %}</span>
+  {% if can('crm.edit') %}<a class="pbtn" href="/customers/new">+ Create new customer</a>{% endif %}</div>
 {% for c in rows %}
 <div class="card">
   <div class="titlerow"><div class="title">{{ c.name or '(no name)' }}</div>
