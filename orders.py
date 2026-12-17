@@ -99,7 +99,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
         SELECT o.id, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
                o.fulfillment_status, o.ship_by, ch.name AS channel,
                (o.order_date AT TIME ZONE 'Asia/Dubai')::date AS order_day,
-               c.name AS customer, c.phone_e164 AS phone, c.email::text AS email,
+               c.name AS customer, c.phone_e164 AS phone,
                o.raw->'order'->>'Payment Status' AS airtable_payment,
                o.raw->'order'->'Product Name (from Item SKU)' AS airtable_products,
                (SELECT p.reference FROM sales.payments p WHERE p.order_id = o.id
@@ -175,6 +175,7 @@ CRM_CSS = """
  .pbtn.off{visibility:hidden}
 """
 
+# 2026-12-17, user: "in orders remove email id and add heading for sales channel" (searching by email still works)
 ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>{{ crm_css|safe }} {{ nav_css|safe }}</style></head><body><div class="page">
@@ -204,10 +205,10 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 <div class="card">
   <div class="titlerow">
     <div><div class="title">Order {{ o.order_number or '(no number)' }}</div>
-      <div class="cust">{% if o.customer_id %}<a href="/customers/{{ o.customer_id }}">{{ o.customer or '(no name)' }}</a>{% for x in [o.phone, o.email]|select %} · {{ x }}{% endfor %}{% else %}No customer{% endif %}</div></div>
+      <div class="cust">{% if o.customer_id %}<a href="/customers/{{ o.customer_id }}">{{ o.customer or '(no name)' }}</a>{% if o.phone %} · {{ o.phone }}{% endif %}{% else %}No customer{% endif %}</div></div>
     <div class="total">{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}</div>
   </div>
-  <div class="tags"><span class="tag">{{ o.channel }}</span>
+  <div class="tags"><span class="tag">Sales channel: {{ o.channel }}</span>
     <span class="tag {{ o.pay_colour }}">Payment: {{ o.pay_word }}</span>
     <span class="tag {{ o.ship_colour }}">Shipping: {{ o.ship_word }}</span></div>
   <dl class="facts">
