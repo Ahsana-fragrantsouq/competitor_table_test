@@ -92,7 +92,29 @@ NAME_RE = re.compile(r"^[a-z0-9._-]{2,30}$")      # allowed usernames
 # disable it or remove it - only the main admin can change its own password. Change the name here if needed.
 MAIN_ADMIN = "ashref"
 MIN_PASSWORD = 8                                  # for new / changed passwords (old ones keep working)
-MAX_TRIES = 5                                     # wrong passwords in a row ...
+# QA FIX QA-7 (2026-12-18, user: "fix QA-6 to QA-9"): before, any 8 characters were enough ("password" was accepted).
+# New / changed passwords now also need a letter AND a number, must not be a well-known password and must not
+# contain the username. Passwords saved before keep working.
+COMMON_PASSWORDS = {"password", "password1", "password12", "password123", "passw0rd", "12345678", "123456789",
+                    "1234567890", "qwerty123", "qwertyui", "abc12345", "abcd1234", "11111111", "00000000",
+                    "iloveyou1", "welcome1", "welcome123", "admin123", "admin1234", "letmein1", "fragrant1",
+                    "fragrantsouq", "fragrantsouq1", "perfume1", "perfume123", "dubai123", "uae12345"}
+
+
+def password_problem(pw, username=""):
+    """None when the new password is good enough, else the message shown to the admin (QA-7)."""
+    if len(pw) < MIN_PASSWORD:
+        return f"Password must have at least {MIN_PASSWORD} characters."
+    if not re.search(r"[A-Za-z]", pw) or not re.search(r"[0-9]", pw):
+        return "Password must have at least one letter and one number."
+    if pw.lower() in COMMON_PASSWORDS:
+        return "This password is too easy to guess. Please choose another one."
+    if username and len(username) >= 3 and username.lower() in pw.lower():
+        return "The password must not contain the username."
+    return None
+
+
+MAX_TRIES = 5                                    # wrong passwords in a row ...
 LOCK_MINUTES = 15                                 # ... -> username locked for this long
 
 # Links that may be opened with ?secret=... (or header X-Run-Secret) WITHOUT logging in:
@@ -399,6 +421,64 @@ def password_mark(row):
                     hashlib.sha256).hexdigest()[:32]
 
 
+# QA FIX QA-6 (2026-12-18, user: "fix QA-6 to QA-9"): Log out really ends THAT login.
+# Before, the login lived only in the browser cookie: a copy of the cookie taken before "Log out" (e.g. on a shared
+# computer) kept working for up to 30 days. Now every login gets its own random number (session "sid"); Log out writes
+# that number into the small table ended_logins and a cookie with an ended number is logged out at once.
+# Only that one login ends (the same user on the phone or another computer stays logged in).
+ENDED_CREATE = """CREATE TABLE IF NOT EXISTS ended_logins (
+    sid       TEXT PRIMARY KEY,                 -- the random number of one login (never the password)
+    username  TEXT,
+    ended_at  TIMESTAMPTZ NOT NULL DEFAULT NOW())"""
+_ended_ready = {"ok": False}
+
+
+def _ended_table(cur):
+    if not _ended_ready["ok"]:
+        cur.execute(ENDED_CREATE)
+        _ended_ready["ok"] = True
+
+
+def login_ended(sid):
+    """True when this login was ended with Log out. A database problem -> False (the other checks still run)."""
+    if not sid:
+        return False
+    try:
+        conn, cur = users_db()
+        try:
+            _ended_table(cur)
+            cur.execute("SELECT 1 FROM ended_logins WHERE sid = %s", (sid,))
+            ended = cur.fetchone() is not None
+            conn.commit()
+            return ended
+        finally:
+            cur.close()
+            conn.close()
+    except Exception as ex:
+        auth_log(f"[AUTH] Could not check ended logins: {ex}")
+        return False
+
+
+def end_login(sid, username):
+    """Log out: this login's number is written down, so a copy of the cookie no longer works.
+    Numbers older than 31 days are removed (a login lasts 30 days at most)."""
+    if not sid:
+        return
+    try:
+        conn, cur = users_db()
+        try:
+            _ended_table(cur)
+            cur.execute("INSERT INTO ended_logins (sid, username) VALUES (%s, %s) ON CONFLICT (sid) DO NOTHING",
+                        (sid, username))
+            cur.execute("DELETE FROM ended_logins WHERE ended_at < NOW() - INTERVAL '31 days'")
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+    except Exception as ex:
+        auth_log(f"[AUTH] Logout of '{username}': could not write down the ended login ({ex})")
+
+
 def current_role(username, mark=None):
     """(role, permissions) of a logged-in user right now (so a disabled / removed user is logged out at once,
     and a role change works at the next click). role None = no longer allowed."""
@@ -463,8 +543,15 @@ def init_auth(app):
                 auth_log(f"[AUTH] '{g.user}' is disabled, removed or has a new password -> logged out")
                 session.clear()
                 g.user = None
-            elif session.get("role") != g.role:
-                session["role"] = g.role
+            elif login_ended(session.get("sid")):                       # QA-6: this login was ended with Log out
+                auth_log(f"[AUTH] '{g.user}': this login was ended with Log out (copied cookie?) -> logged out")
+                session.clear()
+                g.user, g.role, g.perms = None, None, set()
+            else:
+                if session.get("role") != g.role:
+                    session["role"] = g.role
+                if not session.get("sid"):                               # QA-6: a login from before this change
+                    session["sid"] = secrets.token_urlsafe(24)           # gets its own number now
         if request.path in OPEN_PATHS:
             return None
         # ONLY run / status / test links work with the right secret (?secret=... or header X-Run-Secret)
@@ -564,6 +651,7 @@ def login():
             session["user"] = user
             session["role"] = role
             session["pw"] = password_mark(db_user(user) or {})        # QA FIX D2: login ends when the password changes
+            session["sid"] = secrets.token_urlsafe(24)                 # QA-6: own number of this login (Log out ends it)
             auth_log(f"[AUTH] Login OK: {user} ({role})")
             return redirect(nxt)
         time.sleep(1)                                         # slows down password guessing
@@ -575,6 +663,7 @@ def login():
 @auth_bp.route("/logout")
 def logout():
     auth_log(f"[AUTH] Logout: {session.get('user')}")
+    end_login(session.get("sid"), session.get("user"))           # QA-6: a copy of this cookie stops working too
     session.clear()
     return redirect("/login")
 
@@ -616,8 +705,8 @@ def users_add():
     auth_log(f"[USERS] {g.user} -> add '{name}' ({role})")
     if not NAME_RE.match(name):
         return back(error="Username: 2-30 characters, only letters, numbers, . _ -")
-    if len(pw) < MIN_PASSWORD:
-        return back(error=f"Password must have at least {MIN_PASSWORD} characters.")
+    if (bad := password_problem(pw, name)):                     # QA-7: letter + number, not too easy
+        return back(error=bad)
     if db_user(name):
         return back(error=f"User '{name}' already exists.")
     conn, cur = users_db()
@@ -641,8 +730,8 @@ def users_password(name):
     if (err := editable(name, "password")):
         return back(error=err)
     pw = request.form.get("password") or ""
-    if len(pw) < MIN_PASSWORD:
-        return back(error=f"Password must have at least {MIN_PASSWORD} characters.")
+    if (bad := password_problem(pw, name)):                     # QA-7: letter + number, not too easy
+        return back(error=bad)
     conn, cur = users_db()
     t, rc, _ = utab()
     cur.execute(f"UPDATE {t} SET password_hash = %s, failed_logins = 0, locked_until = NULL "

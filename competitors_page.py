@@ -28,7 +28,7 @@ import os
 import math
 import psycopg2
 import psycopg2.extras
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from flask import Blueprint, request, render_template_string, g, redirect
 import roles as roles_page                                 # Settings -> Role management (roles.py, 2026-12-11)
 from auth import list_users, list_roles, is_admin, can, MIN_PASSWORD      # User management (users are saved by auth.py)
@@ -1834,9 +1834,11 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
     <label for="perday" style="margin:0">Run 1:</label>
     <input id="perday" name="per_day" type="number" min="1" max="100" step="1" value="{{ daily.per_day }}" style="width:80px">
     <span class="pct">brands a day</span>
-    <button type="submit">Save</button>
+    {# QA FIX QA-9 (2026-12-18): Save only for roles that may change it; a refused / wrong save shows why #}
+    {% if can('settings.pricing') %}<button type="submit">Save</button>{% endif %}
   </form>
   {% if daily.saved %}<p class="ok">Saved (used from the next run).</p>{% endif %}
+  {% if daily.error %}<p class="err">{{ daily.error }}</p>{% endif %}
 
   {# ======== RUN 1: PC, Monday-Friday. RUN1_TIME (SECTION 10) is only text: the real time is in Windows Task Scheduler ======== #}
   <div class="runbox">
@@ -2099,7 +2101,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
   <div class="urow">
     <input name="username" placeholder="Username" required pattern="[A-Za-z0-9._-]{2,30}" autocomplete="off"
            title="2-30 characters: letters, numbers, . _ -">
-    <span class="pwwrap"><input name="password" type="password" placeholder="Password" required minlength="{{ min_pw }}"
+    <span class="pwwrap"><input name="password" type="password" placeholder="Password (letters + numbers)" title="At least {{ min_pw }} characters, with a letter and a number" required minlength="{{ min_pw }}"
            autocomplete="new-password"><button type="button" class="eye" onclick="eye(this)" title="Show password">&#128065;</button></span>
     {# role management (2026-12-11): every role from Settings -> Role management (main admin is never given here) #}
     <select name="role">{% for code, name in roles %}<option value="{{ code }}"{{ ' selected' if code == 'user' else '' }}>{{ name }}</option>{% endfor %}</select>
@@ -2123,7 +2125,7 @@ SETTINGS_HTML = """<!doctype html><html><head><title>Settings - Competitors</tit
       {# new password #}
       <form method="post" action="/settings/users/{{ u.username|urlencode }}/password" class="inl"
             onsubmit="console.log('[USERS] New password for {{ u.username }}')">
-        <span class="pwwrap"><input name="password" type="password" placeholder="New password" required minlength="{{ min_pw }}"
+        <span class="pwwrap"><input name="password" type="password" placeholder="New password (letters + numbers)" title="At least {{ min_pw }} characters, with a letter and a number" required minlength="{{ min_pw }}"
                autocomplete="new-password"><button type="button" class="eye" onclick="eye(this)" title="Show password">&#128065;</button></span>
         <button type="submit" class="sbtn">Change</button>
       </form>
@@ -2218,6 +2220,7 @@ def settings_page(key=None):
             if option and option[0] == "automate":
                 daily = daily_info(cur)                           # Daily competitor update box
                 daily["saved"] = request.args.get("daily_saved") == "1"
+                daily["error"] = (request.args.get("daily_error") or "")[:200] or None     # QA-9
             if option and option[0] == "brands":                  # Item Master -> Brands
                 # Brands: every brand of our products with how many products it has (search = brand contains q)
                 sql = ("SELECT brand, COUNT(*) AS n, NULL AS created_by FROM competitor_table "
@@ -2399,14 +2402,15 @@ def daily_save():
     # QA FIX M1 (2026-12-01, user: "make M1 admin only too"): admins only
     if not can("settings.pricing"):   # role management (2026-12-11): was "admins only"
         print(f"[DAILY] Refused: {user} is not an admin", flush=True)
-        return redirect("/settings/automate")
+        # QA FIX QA-9 (2026-12-18, user: "fix QA-6 to QA-9"): say why nothing was saved (before: no message at all)
+        return redirect("/settings/automate?daily_error=" + quote("Your role does not allow changing Run 1. Nothing was saved."))
     try:
         n = int(float(request.form.get("per_day") or ""))
     except ValueError:
         n = 0
     if not 1 <= n <= 100:
         print(f"[DAILY] {user}: per_day={request.form.get('per_day')!r} not valid -> not saved", flush=True)
-        return redirect("/settings/automate")
+        return redirect("/settings/automate?daily_error=" + quote("Write a whole number from 1 to 100. Nothing was saved."))
     conn = db_conn()
     cur = conn.cursor()
     try:
