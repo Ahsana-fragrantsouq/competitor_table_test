@@ -47,6 +47,10 @@ class Wrong(Exception):
     """Something in the form is not right; the text is shown to the user."""
 
 
+class AskFirst(Exception):
+    """QA FIX QA-4 (2026-12-18): the page must ask the user first (OK = save anyway); nothing is saved yet."""
+
+
 def txt(body, key, most=200):
     return str(body.get(key) or "").strip()[:most] or None
 
@@ -98,6 +102,9 @@ def save(work):
         answer = work(cur, body)
         conn.commit()
         return jsonify({"ok": True, **answer})
+    except AskFirst as ex:                                       # QA-4: the page asks, then sends again with confirmed
+        conn.rollback()
+        return jsonify({"ok": False, "confirm": str(ex)}), 409
     except Wrong as ex:
         conn.rollback()
         return jsonify({"ok": False, "error": str(ex)}), 400
@@ -136,7 +143,15 @@ SEND_JS = """
     button.disabled = true; said.className = ""; said.textContent = "Saving...";
     fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
       .then(function (r) { return r.json(); })
-      .then(function (d) { if (!d.ok) throw new Error(d.error); said.textContent = "Saved"; console.log("[CRM-NEW] saved", d); done(d); })
+      .then(function (d) {
+        // QA FIX QA-4 (2026-12-18): the server asks first (e.g. same mail id as another customer) -> OK = send again
+        if (!d.ok && d.confirm) {
+          if (window.confirm(d.confirm + "\\n\\nOK = save anyway, Cancel = do not save")) {
+            body.confirmed = "1"; console.log("[CRM-NEW] confirmed:", d.confirm); send(url, body, button, done);
+          } else { said.className = "bad"; said.textContent = "Not saved."; button.disabled = false; }
+          return;
+        }
+        if (!d.ok) throw new Error(d.error); said.textContent = "Saved"; console.log("[CRM-NEW] saved", d); done(d); })
       .catch(function (x) { said.className = "bad"; said.textContent = "Not saved: " + x.message; button.disabled = false; });
   }
 """
@@ -205,6 +220,14 @@ def add_customer(cur, b):
     email = txt(b, "email")
     if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise Wrong("Mail id is not a correct email address.")
+    # QA FIX QA-4 (2026-12-18, user: "fix QA-3 and QA-2 and qa 4"): the same mail id as another customer is not saved
+    # silently any more - the page asks first (OK = save anyway, e.g. a family sharing one mail id)
+    if email and str(b.get("confirmed")) != "1":
+        cur.execute("SELECT name FROM crm.customers WHERE lower(email::text) = lower(%s) ORDER BY id LIMIT 1", (email,))
+        r = cur.fetchone()
+        if r:
+            log(f"[CRM-NEW] {g.get('user')}: mail id {email} already belongs to {r['name']!r} -> asking first")
+            raise AskFirst(f"The mail id {email} already belongs to the customer {r['name'] or '(no name)'}.")
     points = whole(b.get("points") or 0)
     if points is None or points > 10000000:
         raise Wrong("Loyalty points must be a whole number.")

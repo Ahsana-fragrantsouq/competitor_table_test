@@ -2664,14 +2664,24 @@ def plain(v):
     return re.sub(r"[^a-z0-9]", "", str(v or "").lower())
 
 
+ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")   # QA-3: Arabic / Persian digits
+
+
 def phone_e164(v, country_code=None):
     """'+971 50 123 4567' / '0501234567' / '501234567' / '00971...' -> '+971501234567'. None when not a number.
     2026-12-11: the customer's Airtable "Country code" (like +92 / 92) completes a local number written without it
-    (Pakistan 0314..., Egypt 010...)."""
+    (Pakistan 0314..., Egypt 010...).
+    QA FIX QA-2 + QA-3 (2026-12-18, user: "fix QA-3 and QA-2 and qa 4"):
+      - an extension at the end ('ext 2', 'extension 12', 'x 5', '#3') is left out; before, its digits were added to
+        the number and a wrong number was saved
+      - Arabic digits (٠٥٠ / ۰۵۰) are read as 0-9
+      - UAE landline 0X XXX XXXX (04 123 4567, 02 ..., 06 ...) -> +9714...; before, it could not be read."""
     s = str(first(v) or "").strip()
     if not s:
         return None
-    digits = re.sub(r"\D", "", s)
+    s = s.translate(ARABIC_DIGITS)
+    s = re.sub(r"(?i)\s*(?:ext(?:ension|n)?\.?|x|#)\s*[0-9]{1,6}\s*$", "", s).strip()
+    digits = re.sub(r"[^0-9]", "", s)
     code = re.sub(r"\D", "", str(country_code or ""))
     if s.startswith("+"):
         pass
@@ -2684,6 +2694,8 @@ def phone_e164(v, country_code=None):
         digits = "971" + digits[1:]
     elif len(digits) == 9 and digits.startswith("5"):            # UAE mobile without the 0
         digits = "971" + digits
+    elif len(digits) == 9 and digits[0] == "0" and digits[1] in "234679":   # UAE landline 0X XXX XXXX (QA-3)
+        digits = "971" + digits[1:]
     p = "+" + digits
     return p if re.fullmatch(r"\+[1-9][0-9]{6,14}", p) else None
 
