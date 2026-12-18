@@ -7,6 +7,11 @@
           --gold:#d8b76e; --goldbtn:#7c6a45; --green:#8cc58c; --red:#e0806c; --grey:#8b877f; }
   html { background: var(--bg); }
   body { background: var(--bg); color: var(--text); font-family: Roboto, -apple-system, Segoe UI, Arial, sans-serif; }
+  /* (2026-12-18, user: "resize the width of whole extractor pages same as other pages in competitor system"): same width
+     as the Competitor table / Item Master pages (competitors_page.py .page: 920px, centred). The wide Saved items tables
+     scroll sideways inside the page instead of making it wider. */
+  body { max-width: 920px; margin: 0 auto; padding: 22px 18px 40px; box-sizing: border-box; }
+  table[id^="table-"] { display: block; overflow-x: auto; }
   a { color: var(--gold); }
   h1, h2, h3 { color: var(--text); }
   p.sub, #status, #recordStatus, .batch-status, #fileList, .status-msg { color: var(--muted); }
