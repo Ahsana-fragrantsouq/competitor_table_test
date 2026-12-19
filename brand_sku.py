@@ -257,7 +257,7 @@ def create_brand(conn, name, prefix, user):
 @brand_sku_bp.post("/brand-sku/create")
 def brand_sku_create():
     """Item Master -> Brands -> Create new (admins). Body: {brand, sku_prefix} (empty prefix = first 3 letters of the name)."""
-    if not can("items.edit"):
+    if not can("items.create"):                    # 2026-12-19, user: "seperate options for create ,edit ,delete"
         log(f"[BRAND-SKU] Create refused: {g.get('user')} is not an admin")
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}

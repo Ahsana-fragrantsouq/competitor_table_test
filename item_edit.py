@@ -168,9 +168,14 @@ EDIT_CSS = """ /* Edit (admins only, item_edit.py) */
 # r = product row; button goes in the card's button row
 EDIT_BTN = """{% if can('items.edit') %}
       <button type="button" class="edit-btn" onclick="editOpen('{{ r.fi_record_id }}')">Edit</button>
-      {# Delete next to Edit (user 2026-11-06) = Item Master + Competitor table card; Airtable / Shopify untouched #}
+      {% endif %}
+      {# Delete next to Edit (user 2026-11-06) = Item Master + Competitor table card; Airtable / Shopify untouched.
+         2026-12-19, user: "seperate options for create ,edit ,delete": own permission items.delete #}
+      {% if can('items.delete') %}
       <button type="button" class="delete-btn" onclick="itemDelete('{{ r.fi_record_id }}', this)"
               data-name="{{ (r.product_name or r.sku or r.fi_record_id)|e }}">Delete</button>
+      {% endif %}
+      {% if can('items.edit') %}
       {# Give SKU (2026-11-30, user: "how to fix sku for items without sku" -> "Give SKU button"): only on a product
          WITHOUT a SKU -> the brand's next SKU from Brand SKU, same as Create a new item (item_master.py) #}
       {% if not (r.sku or '')|trim %}

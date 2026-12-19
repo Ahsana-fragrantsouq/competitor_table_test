@@ -12,7 +12,8 @@ Packing slip: taken off the page 2026-12-15 (user: "remove packing slip from ord
 Nothing can be changed here except the payment reference (Airtable has none filled in, so it is typed here).
 Copying from Airtable again keeps the payment references typed here.
 
-Who: permission crm.view = see the page, crm.edit = type a payment reference (Settings -> Role management).
+Who: permission crm.view = see the page, crm.edit = type a payment reference, crm.create = Create new order,
+crm.delete = Remove (Settings -> Role management; 2026-12-19, user: "seperate options for create ,edit ,delete").
 
 Where things are:
   SECTION 1  words          -> the names shown for each status
@@ -206,7 +207,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 </form>
 <div class="info inforow"><span><b>{{ '{:,}'.format(total) }}</b> order{{ '' if total == 1 else 's' }}, newest first.
   {% if q or channel or payment or shipping %}<a href="/orders">Show all</a>{% endif %}</span>
-  {% if can('crm.edit') %}<a class="pbtn" href="/orders/new">+ Create new order</a>{% endif %}</div>
+  {% if can('crm.create') %}<a class="pbtn" href="/orders/new">+ Create new order</a>{% endif %}</div>
 
 {% for o in rows %}
 <div class="card">
@@ -231,7 +232,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
       {% else %}{{ o.payment_reference or '-' }}{% endif %}</dd></div>
   </dl>
   <div class="foot">
-  {% if can('crm.edit') %}<button type="button" class="remove" data-id="{{ o.id }}" data-name="{{ o.order_number or '(no number)' }}"
+  {% if can('crm.delete') %}<button type="button" class="remove" data-id="{{ o.id }}" data-name="{{ o.order_number or '(no number)' }}"
     data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}">Remove</button>{% endif %}
   {% if o.lines %}
   <details class="items"><summary>{{ o.pieces }} item{{ '' if o.pieces == 1 else 's' }}</summary>
