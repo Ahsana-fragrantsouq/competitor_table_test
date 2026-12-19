@@ -963,7 +963,8 @@ HTML = """
     msyncPoll("{{ src.key }}");                     // page opened while a sync runs -> show it
   </script>
   {% endif %}
-  {% if src.kind == 'competitor' and rows %}
+  {# QA FIX QA-10 (2026-12-19, user: "fix QA-10 in test"): only roles with pricing.update see the price buttons (the server already refused them) #}
+  {% if src.kind == 'competitor' and rows and can('pricing.update') %}
   <div class="pickallrow"><label class="pickall">Select all on this page <input type="checkbox" id="pickAll" onchange="pickAll(this.checked)"></label></div>
   {# bottom bar (like Amazon "Save all"): appears when 2 or more products are ticked #}
   <div class="bulkbar" id="bulkbar" hidden>
@@ -1019,7 +1020,7 @@ HTML = """
   <div class="card">
     <div class="title titlerow">
       <span>{{ r.name or r.code or '' }}</span>
-      <input type="checkbox" class="pick" data-fi="{{ r.fi }}" onchange="pickChanged()" title="Select"></div>
+      {% if can('pricing.update') %}<input type="checkbox" class="pick" data-fi="{{ r.fi }}" onchange="pickChanged()" title="Select">{% endif %}</div>
     <div class="code">{{ r.code or '' }}</div>
     <div class="meta">{% if r.brand %}Brand <b>{{ r.brand }}</b>{% endif %}{% if r.brand and r.sku %} · {% endif %}{% if r.sku %}SKU <b>{{ r.sku }}</b>{% endif %}{% if r.barcode and (r.brand or r.sku) %} · {% endif %}{% if r.barcode %}Barcode <b>{{ r.barcode }}</b>{% endif %}@@BC_BUTTON@@</div>
     {# Edit our barcode box (admins only): barcode_edit.py BC_HTML #}
@@ -1055,7 +1056,7 @@ HTML = """
              <div class="upd">
                <span class="sugg">AED</span>
                <input class="sugg-in" type="number" step="0.01" min="0" id="sp-{{ r.fi }}"
-                      value="{{ '%g' % r.suggested_price if r.suggested_price is not none else '' }}"
+                      value="{{ '%g' % r.suggested_price if r.suggested_price is not none else '' }}"{{ '' if can('pricing.update') else ' readonly' }}
                       placeholder="{{ 'No competitor in stock' if r.suggested_price is none else '' }}">
              </div>
              <div class="upd-msg" id="msg-{{ r.fi }}"></div></div>
@@ -1063,7 +1064,7 @@ HTML = """
         @@LIMITS_CARD@@
         {# right side of the box: Update price button, then Second least #}
         <div class="updcol">
-             <button type="button" class="upd-btn" onclick="updatePrice('{{ r.fi }}', this)">Update price</button></div>
+             {% if can('pricing.update') %}<button type="button" class="upd-btn" onclick="updatePrice('{{ r.fi }}', this)">Update price</button>{% endif %}</div>
         {% if r.next_comp %}
         {# we are the cheapest: the cheapest IN-STOCK competitor (closest to our price), at the right of the box #}
         <div class="second"><div class="plabel">Second least</div>
