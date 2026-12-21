@@ -41,6 +41,7 @@ from flask import Blueprint, g, jsonify, request
 
 import audit
 import wa_products
+import wa_repeats
 from customers import TOP_HTML, show
 from orders import like
 
@@ -75,8 +76,7 @@ def where_sql(q, customer=None):
 def newest_first(all_time):
     """All time summary for the page with the latest chat at the top (2026-12-21, user: "latest message at top").
     Each chat starts on a new line with [day/month/year]. Only the page: saved text keeps the oldest first."""
-    chats = re.split(r"\n\s*(?=\[\d{1,2}/\d{1,2}/\d{4}\])", (all_time or "").strip())
-    return "\n\n".join(c.strip() for c in reversed(chats))
+    return "\n\n".join(reversed(wa_repeats.entries(all_time)))
 
 
 def find_messages(cur, q="", page=1, customer=None):
@@ -169,7 +169,8 @@ DUBAI = timezone(timedelta(hours=4))
 def save_chat(cur, phone, name, summary, at):
     """One finished chat -> the customer's card. Same rules as the bot's Airtable save: one card per customer, the latest
     summary is replaced, "[day/month/year] summary" is added at the end of the all time summary. A new number becomes a
-    new customer; the name of a saved customer is not changed."""
+    new customer; the name of a saved customer is not changed.
+    Repeated chats are taken out of the all time summary (2026-12-21, user: "delete duplicates"; rules: wa_repeats.py)."""
     line = f"[{at.astimezone(DUBAI):%d/%m/%Y}] {summary}"
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("whatsapp " + phone,))      # one save per number at a time
     cur.execute("SELECT id FROM crm.customers WHERE phone_e164 = %s", (phone,))
@@ -196,7 +197,7 @@ def save_chat(cur, phone, name, summary, at):
         return lead["id"], "already saved"
     cur.execute("""UPDATE crm.leads SET last_summary = %s, all_time_summary = %s, last_contact_at = %s
                     WHERE id = %s""",
-                (summary, f"{before}\n\n{line}" if before else line, at, lead["id"]))
+                (summary, wa_repeats.without_repeats(f"{before}\n\n{line}" if before else line), at, lead["id"]))
     return lead["id"], "updated"
 
 

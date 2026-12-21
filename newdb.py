@@ -3154,6 +3154,7 @@ def read_airtable_leads(report):
 
 
 def copy_leads(cur, report, data):
+    from wa_repeats import without_repeats
     if not exists(cur, "crm.leads"):
         raise RuntimeError("the new tables are not saved yet - open /newdb/run first")
     leads = data[AT_LEADS]
@@ -3177,7 +3178,9 @@ def copy_leads(cur, report, data):
             when = at_time(created) or "now"
         source = (text(first(v["source"])) or "whatsapp").lower()
         sources[source] = sources.get(source, 0) + 1
-        rows.append((cust, source, when, at_time(v["last"]), text(v["summary"]), text(v["all"]), rid))
+        # 2026-12-21 (user: "delete duplicates"): the same chat summarized several times is copied once (wa_repeats.py)
+        all_time = without_repeats(text(v["all"])) if source == "whatsapp" else text(v["all"])
+        rows.append((cust, source, when, at_time(v["last"]), text(v["summary"]), all_time, rid))
         wanted, skus = v["products"] or [], v["skus"] or []
         for i, p in enumerate(wanted):
             if p in prod:
