@@ -3187,6 +3187,8 @@ def copy_leads(cur, report, data):
     # 2026-12-21: the WhatsApp bot also saves its chats directly on this site (whatsapp.py SECTION 3), without Airtable.
     # A card made that way gets the id of the same customer's Airtable lead, so there is no second card; and a card with a
     # newer chat from the bot keeps its texts and date (Airtable only has the day, so the bot's time is the newer one).
+    # But when Airtable's all time summary ends with that same latest chat, it has everything the card has, plus chats from
+    # before the bot saved here (17-21 Dec): then Airtable's all time summary is taken.
     cur.execute("SELECT airtable_id FROM crm.leads WHERE airtable_id IS NOT NULL")
     saved = {a for a, in cur.fetchall()}
     cur.execute("SELECT customer_id, id FROM crm.leads WHERE airtable_id IS NULL AND source = 'whatsapp' ORDER BY id")
@@ -3196,6 +3198,7 @@ def copy_leads(cur, report, data):
             cur.execute("UPDATE crm.leads SET airtable_id = %s WHERE id = %s", (r[6], from_bot.pop(r[0])))
             joined += 1
     newer = "(crm.leads.source = 'whatsapp' AND crm.leads.last_contact_at > EXCLUDED.last_contact_at)"
+    complete = "right(EXCLUDED.all_time_summary, length(crm.leads.last_summary)) = crm.leads.last_summary"
     got = psycopg2.extras.execute_values(cur, f"""
         INSERT INTO crm.leads (customer_id, source, created_at, last_contact_at, last_summary, all_time_summary,
                                airtable_id, created_by) VALUES %s
@@ -3203,7 +3206,7 @@ def copy_leads(cur, report, data):
           customer_id = EXCLUDED.customer_id, source = EXCLUDED.source, created_at = EXCLUDED.created_at,
           last_contact_at = CASE WHEN {newer} THEN crm.leads.last_contact_at ELSE EXCLUDED.last_contact_at END,
           last_summary = CASE WHEN {newer} THEN crm.leads.last_summary ELSE EXCLUDED.last_summary END,
-          all_time_summary = CASE WHEN {newer} THEN crm.leads.all_time_summary ELSE EXCLUDED.all_time_summary END
+          all_time_summary = CASE WHEN {newer} AND ({complete}) IS NOT TRUE THEN crm.leads.all_time_summary ELSE EXCLUDED.all_time_summary END
         RETURNING airtable_id, id""", rows,
         template="(%s, %s, %s::timestamptz, %s::timestamptz, %s, %s, %s, 'import')", fetch=True) if rows else []
     lead_id = dict(got)
