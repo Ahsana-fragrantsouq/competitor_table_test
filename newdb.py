@@ -3184,13 +3184,26 @@ def copy_leads(cur, report, data):
                 links.setdefault(rid, set()).add(prod[p])
             else:
                 no_product.append(str(skus[i]) if len(skus) == len(wanted) else p)
-    got = psycopg2.extras.execute_values(cur, """
+    # 2026-12-21: the WhatsApp bot also saves its chats directly on this site (whatsapp.py SECTION 3), without Airtable.
+    # A card made that way gets the id of the same customer's Airtable lead, so there is no second card; and a card with a
+    # newer chat from the bot keeps its texts and date (Airtable only has the day, so the bot's time is the newer one).
+    cur.execute("SELECT airtable_id FROM crm.leads WHERE airtable_id IS NOT NULL")
+    saved = {a for a, in cur.fetchall()}
+    cur.execute("SELECT customer_id, id FROM crm.leads WHERE airtable_id IS NULL AND source = 'whatsapp' ORDER BY id")
+    from_bot, joined = dict(cur.fetchall()), 0
+    for r in sorted((r for r in rows if r[1] == "whatsapp" and r[6] not in saved), key=lambda r: r[3] or "", reverse=True):
+        if r[0] in from_bot:
+            cur.execute("UPDATE crm.leads SET airtable_id = %s WHERE id = %s", (r[6], from_bot.pop(r[0])))
+            joined += 1
+    newer = "(crm.leads.source = 'whatsapp' AND crm.leads.last_contact_at > EXCLUDED.last_contact_at)"
+    got = psycopg2.extras.execute_values(cur, f"""
         INSERT INTO crm.leads (customer_id, source, created_at, last_contact_at, last_summary, all_time_summary,
                                airtable_id, created_by) VALUES %s
         ON CONFLICT (airtable_id) DO UPDATE SET
           customer_id = EXCLUDED.customer_id, source = EXCLUDED.source, created_at = EXCLUDED.created_at,
-          last_contact_at = EXCLUDED.last_contact_at, last_summary = EXCLUDED.last_summary,
-          all_time_summary = EXCLUDED.all_time_summary
+          last_contact_at = CASE WHEN {newer} THEN crm.leads.last_contact_at ELSE EXCLUDED.last_contact_at END,
+          last_summary = CASE WHEN {newer} THEN crm.leads.last_summary ELSE EXCLUDED.last_summary END,
+          all_time_summary = CASE WHEN {newer} THEN crm.leads.all_time_summary ELSE EXCLUDED.all_time_summary END
         RETURNING airtable_id, id""", rows,
         template="(%s, %s, %s::timestamptz, %s::timestamptz, %s, %s, %s, 'import')", fetch=True) if rows else []
     lead_id = dict(got)
@@ -3200,6 +3213,7 @@ def copy_leads(cur, report, data):
         psycopg2.extras.execute_values(cur, "INSERT INTO crm.lead_products (lead_id, product_id) VALUES %s", prow)
     report["whatsapp_messages"] = {
         "airtable_leads": len(leads), "copied_or_updated": len(lead_id), "by_source": sources,
+        "joined_with_a_card_from_the_bot": joined,
         "not_copied_no_customer": len(no_customer), "no_customer_examples": example(no_customer, 20),
         "without_last_communicated_date": sum(1 for r in rows if not r[3]),
         "without_latest_summary": sum(1 for r in rows if not r[4]),

@@ -12,22 +12,34 @@ Shows the Airtable "Lead table" copied by /newdb-leads/run (newdb.py SECTION 3n)
 Only leads with Lead Source = Whatsapp (2026-12-17, user: "yes show all whatsapp leads"): about half of the Airtable
 table is Abandoned cart / Notify me / Online store. Those are saved in crm.leads too, but not shown on this page.
 /whatsapp?customer=<id> shows only that customer's card: the "Chat" link on the Customers page (2026-12-17).
-Nothing can be changed here: copying from Airtable again writes over it.
+Nothing can be changed on the page.
+
+Directly from WhatsApp (2026-12-21, user: "whenever a message comes in whatsapp instead of update in airtable directly
+update in competitor system whatsapp messages ... for now dont disable airtable's update"; what to save: "everything
+present in that card"). The WhatsApp bot (separate Render service whatsapp-airtable-sync) waits until a chat is quiet for
+30 minutes, writes the summary and sends it to POST /whatsapp/incoming. Airtable has no part in this (user, same day: "without
+depending airtable work directly in test site"): the bot saves there separately, until production. /newdb-leads/run does
+not write over a card that has a newer chat from the bot.
 
 Who: permission crm.view (Settings -> Role management).
 
 Where things are:
   SECTION 1  read messages -> find_messages() (search, interested products)
   SECTION 2  page          -> MESSAGES_HTML, GET /whatsapp
+  SECTION 3  from the bot  -> save_chat(), POST /whatsapp/incoming (header X-Run-Secret = RUN_SECRET)
 The look is CRM_CSS in orders.py, the top of the page TOP_HTML / show() in customers.py.
 """
 
+import hmac
+import os
 import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import psycopg2.extras
-from flask import Blueprint, g, request
+from flask import Blueprint, g, jsonify, request
 
+import audit
 import wa_products
 from customers import TOP_HTML, show
 from orders import like
@@ -138,6 +150,78 @@ def whatsapp_page():
         log(f"[WHATSAPP] page shown to {g.get('user')}: {total} messages, page {page}")
         return show(MESSAGES_HTML, cur, "WhatsApp messages", "crm-whatsapp", rows=rows, total=total, page=page,
                     link=link, q=q, customer=customer, pages=max(1, -(-total // PER_PAGE)))
+    finally:
+        conn.close()
+
+
+# ============================================================ SECTION 3: from the WhatsApp bot
+DUBAI = timezone(timedelta(hours=4))
+
+
+def save_chat(cur, phone, name, summary, at):
+    """One finished chat -> the customer's card. Same rules as the bot's Airtable save: one card per customer, the latest
+    summary is replaced, "[day/month/year] summary" is added at the end of the all time summary. A new number becomes a
+    new customer; the name of a saved customer is not changed."""
+    line = f"[{at.astimezone(DUBAI):%d/%m/%Y}] {summary}"
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("whatsapp " + phone,))      # one save per number at a time
+    cur.execute("SELECT id FROM crm.customers WHERE phone_e164 = %s", (phone,))
+    r = cur.fetchone()
+    if r:
+        cid = r["id"]
+    else:
+        name = name or "Unknown (WhatsApp)"
+        cur.execute("INSERT INTO crm.customers (name, phone_e164, created_by) VALUES (%s, %s, 'whatsapp') RETURNING id",
+                    (name, phone))
+        cid = cur.fetchone()["id"]
+        audit.write(cur, "crm.customers", cid, None, {"name": name, "phone_e164": phone}, by="whatsapp")
+    cur.execute("""SELECT id, all_time_summary FROM crm.leads WHERE customer_id = %s AND source = 'whatsapp'
+                    ORDER BY last_contact_at DESC NULLS LAST, id DESC LIMIT 1 FOR UPDATE""", (cid,))
+    lead = cur.fetchone()
+    if not lead:
+        cur.execute("""INSERT INTO crm.leads (customer_id, source, created_at, last_contact_at, last_summary,
+                                              all_time_summary, created_by)
+                       VALUES (%s, 'whatsapp', %s, %s, %s, %s, 'whatsapp') RETURNING id""",
+                    (cid, at, at, summary, line))
+        return cur.fetchone()["id"], "new"
+    before = (lead["all_time_summary"] or "").rstrip()
+    if before.endswith(line):                                # the bot sent it again (it got no answer the first time)
+        return lead["id"], "already saved"
+    cur.execute("""UPDATE crm.leads SET last_summary = %s, all_time_summary = %s, last_contact_at = %s
+                    WHERE id = %s""",
+                (summary, f"{before}\n\n{line}" if before else line, at, lead["id"]))
+    return lead["id"], "updated"
+
+
+@whatsapp_bp.post("/whatsapp/incoming")
+def whatsapp_incoming():
+    """JSON from the bot: phone, name, summary, at (time of the last message)."""
+    from newdb import phone_e164                             # the same reading of numbers as the Airtable copy
+    secret = os.environ.get("RUN_SECRET", "")
+    given = request.headers.get("X-Run-Secret") or ""
+    if not secret or not hmac.compare_digest(given.encode(), secret.encode()):       # a login alone is not enough
+        return jsonify({"ok": False, "error": "Wrong or missing secret"}), 401
+    b = request.get_json(silent=True)
+    b = b if isinstance(b, dict) else {}
+
+    def txt(key, most):
+        return str(b.get(key) or "").replace("\x00", "").strip()[:most]
+    phone = phone_e164("+" + re.sub(r"\D", "", txt("phone", 40)))    # WhatsApp always gives the country code
+    summary = txt("summary", 5000)
+    try:
+        at = datetime.fromisoformat(txt("at", 40).replace("Z", "+00:00"))
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    except ValueError:
+        at = None
+    if not phone or not summary or not at:
+        log(f"[WHATSAPP] from the bot: not saved, phone {txt('phone', 40)!r}, summary {len(summary)} letters, at {txt('at', 40)!r}")
+        return jsonify({"ok": False, "error": "phone, summary and at are needed"}), 400
+    conn = _hooks["connect"]()
+    try:
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        lead, what = save_chat(cur, phone, txt("name", 200), summary, at)
+        conn.commit()
+        log(f"[WHATSAPP] from the bot: message {lead} {what}")
+        return jsonify({"ok": True, "id": lead, "result": what})
     finally:
         conn.close()
 
