@@ -72,6 +72,13 @@ def where_sql(q, customer=None):
     return only + " AND (" + " OR ".join(parts) + ")", params
 
 
+def newest_first(all_time):
+    """All time summary for the page with the latest chat at the top (2026-12-21, user: "latest message at top").
+    Each chat starts on a new line with [day/month/year]. Only the page: saved text keeps the oldest first."""
+    chats = re.split(r"\n\s*(?=\[\d{1,2}/\d{1,2}/\d{4}\])", (all_time or "").strip())
+    return "\n\n".join(c.strip() for c in reversed(chats))
+
+
 def find_messages(cur, q="", page=1, customer=None):
     """(messages of this page, how many were found, page number really shown)"""
     w, params = where_sql(q, customer)
@@ -89,6 +96,7 @@ def find_messages(cur, q="", page=1, customer=None):
     find = wa_products.from_database(cur)
     for r in rows:
         r["products"] = find(r["all_time_summary"])
+        r["all_time_summary"] = newest_first(r["all_time_summary"])
     return rows, total, page
 
 
