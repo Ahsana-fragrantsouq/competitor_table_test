@@ -58,7 +58,7 @@ PERMISSION_HELP = {
     "items.delete": "Delete (Item Master card)",
     "bundles.view": "Bundles pages",
     "bundles.create": "Create bundle, Preview / Load bundles from Airtable, Create / Update in website",
-    "bundles.edit": "Edit, Create product description, Change history",
+    "bundles.edit": "Edit, Create product description",
     "bundles.delete": "Delete (bundle card)",
     "crm.view": "CRM: Orders, Customers and WhatsApp messages pages",
     "crm.create": "Create new order, Create new customer",

@@ -1014,7 +1014,7 @@ LIST_HTML = PAGE_HEAD.replace("@@TITLE@@", "Bundles") + r"""
         <div class="bmsg" id="shmsg-{{ b.id }}"></div>
         <div class="bmsg" id="dsmsg-{{ b.id }}"></div>
       </div>
-      <div class="hist">{% if can('items.edit') %}<a href="/history?table=bundles&record={{ b.id }}" target="_blank">Change history</a>{% endif %}{% if b.shopify_id %} · <a href="/item-master/history?fi=bundle-{{ b.id }}" target="_blank">Run history</a>{% endif %}</div>
+      <div class="hist">{% if can('items.edit') %}<a href="/history?table=bundles&record={{ b.id }}" target="_blank">Change history</a>{% endif %}{% if b.shopify_id %}{% if can('items.edit') %} · {% endif %}<a href="/item-master/history?fi=bundle-{{ b.id }}" target="_blank">Run history</a>{% endif %}</div>
       {% endif %}
     </div>
   </div>
