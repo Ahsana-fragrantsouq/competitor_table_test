@@ -170,7 +170,9 @@ def save_customer(cur, c, address=None, phones=(), email=None, removed_ok=False)
         r = cur.fetchone()
         cid = r and r["customer_id"]
     if not cid and phone:
-        cur.execute("SELECT id FROM crm.customers WHERE phone_e164 = %s", (phone,))
+        # TEST SITE (2026-12-22, QA D6, user: "for this case no need of duplicate customer"): the second number counts too
+        cur.execute("SELECT id FROM crm.customers WHERE phone_e164 = %s OR phone2_e164 = %s "
+                    "ORDER BY (phone_e164 = %s) DESC, id LIMIT 1", (phone, phone, phone))
         r = cur.fetchone()
         cid = r and r["id"]
     if not cid and email:
@@ -196,7 +198,7 @@ def save_customer(cur, c, address=None, phones=(), email=None, removed_ok=False)
             new["name"] = name
         new["phone_e164"] = old["phone_e164"]
         if not old["phone_e164"] and phone:
-            cur.execute("SELECT 1 FROM crm.customers WHERE phone_e164 = %s", (phone,))
+            cur.execute("SELECT 1 FROM crm.customers WHERE phone_e164 = %s OR phone2_e164 = %s", (phone, phone))
             if not cur.fetchone():                                            # not someone else's number
                 new["phone_e164"] = phone
         changed = {k: v for k, v in new.items() if v != old[k]}

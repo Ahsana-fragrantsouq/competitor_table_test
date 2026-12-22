@@ -173,7 +173,9 @@ def save_chat(cur, phone, name, summary, at):
     Repeated chats are taken out of the all time summary (2026-12-21, user: "delete duplicates"; rules: wa_repeats.py)."""
     line = f"[{at.astimezone(DUBAI):%d/%m/%Y}] {summary}"
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("whatsapp " + phone,))      # one save per number at a time
-    cur.execute("SELECT id FROM crm.customers WHERE phone_e164 = %s", (phone,))
+    # TEST SITE (2026-12-22, QA D6, user: "for this case no need of duplicate customer"): the second number counts too
+    cur.execute("SELECT id FROM crm.customers WHERE phone_e164 = %s OR phone2_e164 = %s "
+                "ORDER BY (phone_e164 = %s) DESC, id LIMIT 1", (phone, phone, phone))
     r = cur.fetchone()
     if r:
         cid = r["id"]
