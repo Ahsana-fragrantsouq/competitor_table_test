@@ -975,7 +975,7 @@ def admin_update_sku():
     conn = _conn()
     try:
         cur = conn.cursor()
-        updated, unknown, filled = 0, [], {}
+        updated, unknown, filled, corrections = 0, [], {}, 0
         for u in updates:
             item_id, sku = int(u["id"]), text(u.get("sku"))
             pid = None
@@ -992,6 +992,9 @@ def admin_update_sku():
                             WHERE id = %s AND saved""", (pid, "in_catalog" if pid else "new", sku, item_id))
             updated += cur.rowcount
             if pid and u.get("fill") is True:
+                cur.execute("""SELECT brand_text, name, size_label, concentration, gender FROM extractor.items
+                                WHERE id = %s AND saved FOR UPDATE""", (item_id,))
+                before = cur.fetchone()
                 cur.execute("""UPDATE extractor.items i
                                   SET brand_text = b.name::text, brand_id = p.brand_id,
                                       name = COALESCE(NULLIF(btrim(p.perfume_name), ''), i.name),
@@ -1007,12 +1010,26 @@ def admin_update_sku():
                 row = cur.fetchone()
                 if row:
                     filled[item_id] = dict(zip(("brand", "name", "size", "concentration", "gender", "product_name"), row))
+                    # TEST SITE (2026-12-22, QA D9, user: "fix D9"): each detail the pick changed is written in the
+                    # Corrections Log like a fix typed by hand (who, old -> new; the same fix twice is written once)
+                    for field, o, c in zip(("brand", "name", "size", "concentration", "gender"), before or (), row[:5]):
+                        if (o or None) == (c or None):
+                            continue
+                        cur.execute("""SELECT 1 FROM extractor.corrections WHERE item_id = %s AND field = %s
+                                        AND original_value IS NOT DISTINCT FROM %s
+                                        AND corrected_value IS NOT DISTINCT FROM %s""", (item_id, field, o, c))
+                        if not cur.fetchone():
+                            cur.execute("""INSERT INTO extractor.corrections (item_id, field, original_value,
+                                                                              corrected_value, corrected_by)
+                                           VALUES (%s, %s, %s, %s, %s)""", (item_id, field, o, c, g.get("user")))
+                            corrections += 1
         if unknown:
             conn.rollback()
             return jsonify({"error": "No product with SKU " + ", ".join(unknown) + " in Item Master. Nothing saved."}), 400
         conn.commit()
         log(f"[EXTRACTOR] {g.get('user')}: SKU changed on {updated} item(s)"
-            + (f", details taken from Item Master on {len(filled)}" if filled else ""))
+            + (f", details taken from Item Master on {len(filled)}" if filled else "")
+            + (f", {corrections} correction(s) logged" if corrections else ""))
         return jsonify({"updated": updated, "items": filled}), 200
     except (KeyError, ValueError, TypeError):
         conn.rollback()
