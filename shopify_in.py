@@ -276,6 +276,11 @@ def save_order(cur, o):
         v["customer_id"] = old["customer_id"] or cid
         for k in ("payment_mode", "ship_by", "fulfilled_at", "courier", "tracking_number"):   # Shopify has none -> keep
             v[k] = v[k] or old[k]
+        # TEST SITE (2026-12-22, QA D4, user: "yes fix all four"): Shopify tells "delivered" only in a fulfillment message;
+        # a later order message (refund, edit, tag) says just "fulfilled". Delivered stays delivered then
+        # (cancelled or partly fulfilled still change it).
+        if old["fulfillment_status"] == "delivered" and v["fulfillment_status"] == "fulfilled":
+            v["fulfillment_status"] = "delivered"
         cur.execute("UPDATE sales.orders SET " + ", ".join(f"{k} = %({k})s" for k in v) +
                     ", raw = COALESCE(raw, '{}'::jsonb) || %(raw)s, updated_at = now() WHERE id = %(id)s RETURNING "
                     + ", ".join(SAVED), {**v, "raw": raw, "id": oid})

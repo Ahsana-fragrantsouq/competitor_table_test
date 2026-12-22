@@ -224,6 +224,13 @@ def whatsapp_incoming():
     if not phone or not summary or not at:
         log(f"[WHATSAPP] from the bot: not saved, phone {txt('phone', 40)!r}, summary {len(summary)} letters, at {txt('at', 40)!r}")
         return jsonify({"ok": False, "error": "phone, summary and at are needed"}), 400
+    # TEST SITE (2026-12-22, QA D2, user: "yes fix all four ... only make changes in test competitor code"): when Claude
+    # could not write a summary the bot sends "Summary unavailable" and keeps those messages for its next summary. Saving
+    # it would put an empty line in the all time summary and the same chat again later, so it is not saved (answer 200,
+    # so the bot does not try again).
+    if summary.rstrip(". ").lower() == "summary unavailable":
+        log(f"[WHATSAPP] from the bot: {phone} had no summary (Claude failed) - not saved, the bot summarizes it next time")
+        return jsonify({"ok": True, "id": None, "result": "no summary, not saved"})
     conn = _hooks["connect"]()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
