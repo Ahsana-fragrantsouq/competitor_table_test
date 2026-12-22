@@ -986,7 +986,8 @@ HTML = """
         {% if url %}
           <div class="row">
             <span class="price">{% if price is not none %}AED {{ '%.2f' % price }}{% else %}No price{% endif %}</span>
-            <a class="link plink" href="{{ url }}" target="_blank" title="Open on {{ label }}">{{ r[k ~ '_title'] or ('View on ' ~ label) }}</a>
+            {# TEST SITE (2026-12-22, QA D7, user: "fix D7 competitor links too"): links to competitor shops open without telling the shop which page of ours they came from (rel="noopener noreferrer"), here and on the shop tabs #}
+            <a class="link plink" href="{{ url }}" target="_blank" rel="noopener noreferrer" title="Open on {{ label }}">{{ r[k ~ '_title'] or ('View on ' ~ label) }}</a>
           </div>
           {# barcode of the matched product (catalog gtin): green = same as ours, orange = different (check the match).
              No barcode in that shop -> "No barcode" (the shop's SKU is not shown) #}
@@ -1003,7 +1004,7 @@ HTML = """
         {% else %}
           <div class="row"><span class="gtin">No match</span>
           {% if sug %}<span class="sugrow">
-            <a class="link" href="{{ sug }}" target="_blank">Suggestion (check)</a>
+            <a class="link" href="{{ sug }}" target="_blank" rel="noopener noreferrer">Suggestion (check)</a>
             {# OK = make it the real match, Not OK = remove it (both remembered for later match runs) #}
             <button type="button" class="okbtn" onclick="suggestion('{{ r.fi }}', '{{ k }}', 'ok', this)">OK</button>
             <button type="button" class="nobtn" onclick="suggestion('{{ r.fi }}', '{{ k }}', 'notok', this)">Not OK</button>
@@ -1046,7 +1047,7 @@ HTML = """
              <span class="{{ 'in' if 'Fragrant Souq' in (r.least_site or '') else 'out' }}" id="lsite-{{ r.fi }}">
                {%- for site in (r.least_site or '').split(', ') -%}
                  {%- if site_links.get(site) -%}
-                   <a class="sitelink" href="{{ site_links[site] }}" target="_blank">{{ site }}</a>
+                   <a class="sitelink" href="{{ site_links[site] }}" target="_blank" rel="noopener noreferrer">{{ site }}</a>
                  {%- else -%}{{ site }}{%- endif -%}
                  {%- if not loop.last %}, {% endif -%}
                {%- endfor -%}
@@ -1068,7 +1069,7 @@ HTML = """
         {% if r.next_comp %}
         {# we are the cheapest: the cheapest IN-STOCK competitor (closest to our price), at the right of the box #}
         <div class="second"><div class="plabel">Second least</div>
-             <a class="nextc" href="{{ r.next_comp.url }}" target="_blank"
+             <a class="nextc" href="{{ r.next_comp.url }}" target="_blank" rel="noopener noreferrer"
                 title="AED {{ '%.2f' % r.next_comp.price }}">{{ r.next_comp.label }}</a></div>
         {% endif %}
       {% else %}<span class="gtin">No price to compare</span>{% endif %}
@@ -1133,7 +1134,7 @@ HTML = """
     {# under the stock (admins): "Linked to SKU ... Remove link" / "Add link" - link_edit.py SECTION 2b SHOP_HTML #}
     @@SHOP_LINK_HTML@@
     <div class="row">
-      {% if r.url %}<a class="link" href="{{ r.url }}" target="_blank">View product</a>{% else %}<span></span>{% endif %}
+      {% if r.url %}<a class="link" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">View product</a>{% else %}<span></span>{% endif %}
       <span class="gtinbox">
         <span class="gtin">{% if r.gtin %}GTIN {{ r.gtin }}{% endif %}</span>
         {# not linked to any of our products (not in Airtable / competitor table) #}

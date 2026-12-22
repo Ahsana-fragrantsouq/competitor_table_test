@@ -311,7 +311,7 @@ SM_HTML = """
   {% for r in rows %}
   <tr>
     <td>{{ r.id }}</td>
-    <td>{% if r.product_url %}<a href="{{ r.product_url }}" target="_blank">View product</a>{% endif %}</td>
+    <td>{% if r.product_url %}<a href="{{ r.product_url }}" target="_blank" rel="noopener noreferrer">View product</a>{% endif %}</td>
     <td>{{ r.gtin or '' }}</td>
     <td>{{ r.brand or '' }}</td>
     <td class="name">{{ r.name or '' }}</td>

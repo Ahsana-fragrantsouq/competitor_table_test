@@ -67,7 +67,7 @@ FF_HTML = """
   {% for r in rows %}
   <tr>
     <td>{{ r.id }}</td>
-    <td>{% if r.product_url %}<a href="{{ r.product_url }}" target="_blank">View product</a>{% endif %}</td>
+    <td>{% if r.product_url %}<a href="{{ r.product_url }}" target="_blank" rel="noopener noreferrer">View product</a>{% endif %}</td>
     <td>{{ r.gtin or '' }}</td>
     <td class="name">{{ r.name or '' }}</td>
     <td>{% if r.price_inc_tax is not none %}AED {{ '%.2f' % r.price_inc_tax }}{% endif %}</td>
