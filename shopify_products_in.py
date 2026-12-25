@@ -10,7 +10,8 @@ competitor system. first do in test". The user chose:
   - Deleted / archived in Shopify: MARK only. The product stays in Item Master and the Competitor table; its website
     status becomes draft / paused (archived), and after a delete the Shopify ID is removed. Written in Change history.
   - Timing: Shopify tells the site straight away (webhooks the site creates in the store by itself) + a check every
-    15 minutes that catches anything missed while the site was asleep or deploying.
+    45 seconds (was 15 minutes; 2026-12-25 user: "update instantly or within 1-2 minutes") that catches anything
+    Shopify's message did not bring.
 
 What comes in (Shopify -> Item Master column; the same product on the Competitor table follows):
   title                      -> product_name   (+ Competitor table name, code line, our_title)
@@ -36,7 +37,9 @@ How it works:
   2. Every 30 seconds one website process takes the products that waited at least WAIT_SECONDS (so the Edit button's
      own changes to Shopify have all arrived), reads each one FRESH from Shopify and saves what is different.
      So our own Edit / Update price coming back from Shopify finds nothing new and changes nothing.
-  3. Every 15 minutes it also asks Shopify which products changed since the last check (nothing missed).
+  3. Every 45 seconds it also asks Shopify which products (or variants: stock, price) changed since the last check, and
+     reads those whose last change is at least WAIT_SECONDS old. So a change arrives within about 1-2 minutes even
+     when Shopify's message is refused. Refused messages are counted on /shopify-products/status ('refused').
      The very first check starts from "now": the store is never imported all at once.
 Not caught: a price changed ONLY in a Markets catalog (Asia, Kuwait ...) without any other change to the product
 (Shopify sends no message for that and does not mark the product changed). It comes in with the next change.
@@ -51,7 +54,7 @@ Where things are:
   SECTION 2  reading Shopify          -> read_product(), market_prices(), find_product_id()
   SECTION 3  what is different        -> wanted_values(), differences()
   SECTION 4  save                     -> apply_product(), mark_deleted()
-  SECTION 5  waiting list + 15-minute check + webhooks in the store -> tick(), catch_up(), ensure_webhooks()
+  SECTION 5  waiting list + 45-second check + webhooks in the store -> tick(), catch_up(), ensure_webhooks()
   SECTION 6  routes                   -> webhook, status, run, test
 """
 import base64
@@ -84,10 +87,13 @@ def log(*a):
 WEBHOOK_PATH = "/shopify-products/webhook"
 RUN_CODE = "shopify_products_in"         # ops.run_state row: waiting list, last check, last results
 BY = "shopify"                           # "who" in Change history and edited_fields
-WAIT_SECONDS = 60                        # a product waits this long after Shopify's last message before it is read
-TICK_SECONDS = 30                        # how often the waiting list is looked at
-CHECK_MINUTES = 15                       # the "nothing missed" check
-MAX_PER_CHECK = 500                      # most products read in one 15-minute check
+WAIT_SECONDS = 45                        # a product is read only when its last Shopify change is this old (the Edit
+                                         # button's title + prices have all reached Shopify by then)
+TICK_SECONDS = 15                        # how often the waiting list is looked at
+# 2026-12-25 (user: "update instantly or within 1-2 minutes"): the check runs every 45 seconds (was 15 minutes)
+CHECK_SECONDS = 45                       # "which products changed in Shopify?" - one small query each time
+OVERLAP_SECONDS = 180                    # each check looks back this far (Shopify's search can show a change late)
+MAX_PER_CHECK = 500                      # most products read in one check
 KEEP_RESULTS = 40                        # last results shown on /shopify-products/status
 TOPICS = ["PRODUCTS_CREATE", "PRODUCTS_UPDATE", "PRODUCTS_DELETE", "INVENTORY_LEVELS_UPDATE"]
 WEBSITE_STATUS = {"ACTIVE": "active", "DRAFT": "draft", "ARCHIVED": "paused"}   # Shopify -> core.product_listings
@@ -98,7 +104,7 @@ TEST_SITE = os.environ.get("TEST_SITE", "off").lower() in ("on", "1", "true", "y
 SWITCH = os.environ.get("SHOPIFY_PRODUCTS_IN", "on").lower() not in ("off", "0", "false", "no")
 _hooks = {}
 _webhooks_done = {"at": 0.0, "ok": False}
-_next_check = {"at": 0.0}                # after a failed 15-minute check: wait before the next try
+_next_check = {"at": 0.0}                # after a failed check: wait before the next try
 
 
 def on():
@@ -433,7 +439,7 @@ def mark_deleted(conn, pid, save=True):
     return res
 
 
-# ============================================================ SECTION 5: waiting list + 15-minute check + webhooks
+# ============================================================ SECTION 5: waiting list + 45-second check + webhooks
 def _state(cur, lock=False):
     cur.execute("SELECT state FROM ops.run_state WHERE run_code = %s" + (" FOR UPDATE" if lock else ""), (RUN_CODE,))
     r = cur.fetchone()
@@ -519,36 +525,66 @@ def process_waiting(conn):
     return len(results)
 
 
+CHANGED_PRODUCTS = """query($q: String!, $after: String) { products(first: 100, after: $after, query: $q) {
+  pageInfo { hasNextPage endCursor } nodes { legacyResourceId updatedAt } } }"""
+# a stock or price change of a variant: its product id + the variant's own change time
+CHANGED_VARIANTS = """query($q: String!, $after: String) { productVariants(first: 100, after: $after, query: $q) {
+  pageInfo { hasNextPage endCursor } nodes { updatedAt product { legacyResourceId } } } }"""
+
+
+def changed_since(since):
+    """{Shopify product id: newest change time} of products / variants Shopify changed after `since`."""
+    out = {}
+    for q, key in ((CHANGED_PRODUCTS, "products"), (CHANGED_VARIANTS, "productVariants")):
+        after = None
+        while len(out) < MAX_PER_CHECK:
+            d = gql(q, {"q": f"updated_at:>'{since}'", "after": after}).get(key) or {}
+            for n in d.get("nodes") or []:
+                pid = str(n.get("legacyResourceId") or (n.get("product") or {}).get("legacyResourceId") or "")
+                if pid:
+                    out[pid] = max(out.get(pid, ""), n.get("updatedAt") or "")
+            if not (d.get("pageInfo") or {}).get("hasNextPage"):
+                break
+            after = d["pageInfo"]["endCursor"]
+    return out
+
+
 def catch_up(conn, force=False):
-    """Every CHECK_MINUTES: products Shopify changed since the last check (missed messages)."""
+    """Every CHECK_SECONDS: products Shopify changed since the last check.
+    TEST SITE (2026-12-25, user: "the shopify product change sync is not updating in competitor system instantly its
+    taking long time so update instantly or within 1-2 minutes"): was every 15 minutes, now every 45 seconds, so a change
+    comes in within about 1-2 minutes even when Shopify's own message does not arrive. A product already read at this same
+    Shopify change time is not read again (the overlap only catches what Shopify's search showed late)."""
     cur = conn.cursor()
     state = _state(cur)
     conn.commit()
     now = datetime.now(timezone.utc)
     last = state.get("last_check")
-    if last and not force and datetime.fromisoformat(last) > now - timedelta(minutes=CHECK_MINUTES):
+    if last and not force and datetime.fromisoformat(last) > now - timedelta(seconds=CHECK_SECONDS):
         return None
     if not last:                                            # first time: start from now (no import of the store)
         remember(conn, last_check=now.isoformat(timespec="seconds"), first_check=now.isoformat(timespec="seconds"))
         log("[SHOPIFY-PRODUCTS] first check: changes are followed from now on")
         return 0
-    since = (datetime.fromisoformat(last) - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")   # small overlap
-    ids, after = [], None
-    q = """query($q: String!, $after: String) { products(first: 100, after: $after, query: $q) {
-             pageInfo { hasNextPage endCursor } nodes { legacyResourceId } } }"""
-    while len(ids) < MAX_PER_CHECK:
-        d = gql(q, {"q": f"updated_at:>'{since}'", "after": after}).get("products") or {}
-        ids += [str(n["legacyResourceId"]) for n in d.get("nodes") or []]
-        if not (d.get("pageInfo") or {}).get("hasNextPage"):
-            break
-        after = d["pageInfo"]["endCursor"]
-    results = [run_one(conn, pid, "15-minute check") for pid in ids[:MAX_PER_CHECK]]
+    since = (datetime.fromisoformat(last) - timedelta(seconds=OVERLAP_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    found = changed_since(since)
+    seen = {k: v for k, v in (state.get("seen") or {}).items() if v >= since}     # forget what is older than the window
+    settled = (now - timedelta(seconds=WAIT_SECONDS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    todo = [pid for pid, at in found.items() if seen.get(pid) != at and at <= settled]   # younger: next check
+    results = []
+    for pid in todo[:MAX_PER_CHECK]:
+        r = run_one(conn, pid, "check every 45 s")
+        results.append(r)
+        if not str(r.get("result", "")).startswith("NOT SAVED"):
+            seen[pid] = found[pid]                          # a failed one is read again next minute
     changed = [r for r in results if "chang" in str(r.get("result", "")) or r.get("deleted_in_shopify")]
-    remember(conn, changed, last_check=now.isoformat(timespec="seconds"),
-             last_check_report={"changed_in_shopify_since": since, "products_read": len(results),
-                                "products_changed_here": len(changed)})
-    log(f"[SHOPIFY-PRODUCTS] 15-minute check: {len(results)} products changed in Shopify since {since}, "
-        f"{len(changed)} changed here")
+    report = {"changed_in_shopify_since": since, "products_changed_in_shopify": len(found),
+              "products_read": len(results), "products_changed_here": len(changed)}
+    remember(conn, changed, last_check=now.isoformat(timespec="seconds"), seen=seen,
+             **({"last_check_report": report} if results else {}))
+    if results:
+        log(f"[SHOPIFY-PRODUCTS] check: {len(results)} products changed in Shopify since {since}, "
+            f"{len(changed)} changed here")
     return len(results)
 
 
@@ -584,7 +620,7 @@ def ensure_webhooks():
 
 
 def tick():
-    """One look: webhooks set up, waiting products saved, 15-minute check. Only one website process at a time."""
+    """One look: webhooks set up, waiting products saved, 45-second check. Only one website process at a time."""
     conn = psycopg2.connect(os.environ["FF_DATABASE_URL"], sslmode="require")   # quiet: no log line every 30 s
     try:
         cur = conn.cursor()
@@ -610,10 +646,10 @@ def tick():
             if time.time() >= _next_check["at"]:
                 try:
                     catch_up(conn)
-                except Exception as ex:             # Shopify / database problem: next try in 5 minutes
+                except Exception as ex:             # Shopify / database problem: next try in 2 minutes
                     conn.rollback()
-                    _next_check["at"] = time.time() + 300
-                    log(f"[SHOPIFY-PRODUCTS] 15-minute check failed (next try in 5 min): {str(ex)[:300]}")
+                    _next_check["at"] = time.time() + 120
+                    log(f"[SHOPIFY-PRODUCTS] check failed (next try in 2 min): {str(ex)[:300]}")
         finally:
             cur = conn.cursor()
             cur.execute("SELECT pg_advisory_unlock(hashtext('shopify_products_in'))")
@@ -653,7 +689,23 @@ def products_webhook():
     topic = (request.headers.get("X-Shopify-Topic") or "").strip().lower()
     shop = (request.headers.get("X-Shopify-Shop-Domain") or "").strip().lower()
     if not signed(body):
-        log(f"[SHOPIFY-PRODUCTS] {topic or 'no topic'}: wrong or missing signature - not used")
+        log(f"[SHOPIFY-PRODUCTS] {topic or 'no topic'} from {shop or '?'}: wrong or missing signature - not used")
+        if topic and shop == sc.SHOP.strip().lower():          # Shopify's own message: shown on the status page
+            try:
+                conn = _hooks["connect"]()
+                try:
+                    cur = conn.cursor()
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtext('shopify_products_in state'))")
+                    state = _state(cur, lock=True)
+                    ref = state.get("refused") or {}
+                    ref.update(count=int(ref.get("count") or 0) + 1, last_at=now_text(), last_topic=topic)
+                    state["refused"] = ref
+                    _save_state(cur, state)
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception as ex:
+                log(f"[SHOPIFY-PRODUCTS] refused message not counted: {ex}")
         return jsonify({"ok": False, "error": "Wrong or missing signature"}), 401
     if not on():
         return jsonify({"ok": True, "result": "switched off here"})
@@ -704,7 +756,13 @@ def products_status():
         conn.rollback()
     finally:
         conn.close()
+    access = ("fixed token (SHOPIFY_API_TOKEN)" if os.environ.get("SHOPIFY_API_TOKEN")
+              else "client id + secret" if os.environ.get("SHOPIFY_CLIENT_ID") else "none")
+    keys = [k for k in ("SHOPIFY_PRODUCTS_WEBHOOK_SECRET", "SHOPIFY_CLIENT_SECRET", "SHOPIFY_WEBHOOK_SECRET")
+            if os.environ.get(k)]                                       # names only, never the values
     return jsonify({"running_here": on(), "store": sc.SHOP, "webhook_url": site_url() + WEBHOOK_PATH,
+                    "check_every_seconds": CHECK_SECONDS, "shopify_access": access, "signature_keys_set": keys,
+                    "refused_messages": state.get("refused"),
                     "waiting": state.get("waiting") or {}, "last_check": state.get("last_check"),
                     "last_check_report": state.get("last_check_report"), "webhooks": state.get("webhooks"),
                     "last_results": state.get("last_results") or []})
@@ -767,6 +825,6 @@ def init(connect):
     if on():
         threading.Thread(target=loop, daemon=True, name="shopify-products-in").start()
         log(f"[SHOPIFY-PRODUCTS] started: product changes in {__import__('shopify_create').SHOP} come in "
-            f"(messages + every {CHECK_MINUTES} min)")
+            f"(messages + a check every {CHECK_SECONDS} s)")
     else:
         log("[SHOPIFY-PRODUCTS] not started (test site only, SHOPIFY_PRODUCTS_IN, Shopify / database setup)")
