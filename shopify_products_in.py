@@ -159,8 +159,8 @@ PRODUCT = """query($id: ID!) { product(id: $id) {
   legacyResourceId title status vendor productType tags descriptionHtml updatedAt
   size: metafield(namespace: "custom", key: "size") { value }
   brands: metafield(namespace: "custom", key: "brands") { value }
-  variants(first: 20) { nodes { legacyResourceId sku barcode price compareAtPrice inventoryQuantity
-                                inventoryItem { tracked } } } } }"""
+  variants(first: 20) { nodes { legacyResourceId sku barcode price compareAtPrice inventoryQuantity title
+                                selectedOptions { value } inventoryItem { tracked } } } } }"""
 
 
 def read_product(pid):
@@ -219,11 +219,33 @@ def find_product_id(sku=None, inventory_item=None):
 
 
 # ============================================================ SECTION 3: what is different
+def variant_size(v):
+    """A variant's own size from its option / title, e.g. '50 ml' or '50ML' -> '50 ml'. None when it is not a size."""
+    for t in [o.get("value") for o in v.get("selectedOptions") or []] + [v.get("title")]:
+        m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*ml\.?\s*", str(t or ""), re.I)
+        if m:
+            n = m.group(1)
+            return (n.rstrip("0").rstrip(".") if "." in n else n) + " ml"
+    return None
+
+
 def wanted_values(cur, p, v, prices, notes):
-    """Shopify product p + its variant v -> {item_master column: value} (only what Shopify really has)."""
+    """Shopify product p + its variant v -> {item_master column: value} (only what Shopify really has).
+    QA FIX H1 (2026-12-25, user: "fix H1 and M1 now"): a Shopify product that holds SEVERAL sizes (variants, e.g. 30 /
+    50 / 90 ml) has only ONE title, size, type, tags and description for all of them. Those are no longer copied onto
+    every size (30 ml and 90 ml became "50 ml" before). For such a product each size takes only its own details: price
+    + compare-at, market prices, stock, barcode, its size from the variant (option "50 ml"), plus the brand. Product
+    name, type, category and description stay as they are in Item Master."""
     new = {"shopify_id": str(p["legacyResourceId"])}
+    several = len((p.get("variants") or {}).get("nodes") or []) > 1
+    if several:
+        notes.append(f"Shopify product has {len((p.get('variants') or {}).get('nodes') or [])} sizes: only this size's "
+                     "own price, stock, barcode and size are taken (name, type, category, description kept)")
+        vs = variant_size(v)
+        if vs:
+            new["size"] = vs
     title = (p.get("title") or "").strip()
-    if title:
+    if title and not several:
         new["product_name"] = title
     brand = (((p.get("brands") or {}).get("value")) or p.get("vendor") or "").strip()
     if brand:
@@ -233,17 +255,18 @@ def wanted_values(cur, p, v, prices, notes):
             new["brand"] = r[0]
         else:
             notes.append(f"brand '{brand}' is not in our brand list - brand not changed")
-    if (p.get("productType") or "").strip():
-        new["type"] = p["productType"].strip()
-    genders = {GENDERS[t.strip().lower()] for t in p.get("tags") or [] if t.strip().lower() in GENDERS}
-    if len(genders) == 1:
-        new["category"] = genders.pop()
-    size = ((p.get("size") or {}).get("value") or "").strip()
-    if size:
-        new["size"] = size
-    desc = p.get("descriptionHtml") or ""
-    if desc.strip():
-        new["shopify_description"] = desc
+    if not several:                                           # these are the product's, not one size's
+        if (p.get("productType") or "").strip():
+            new["type"] = p["productType"].strip()
+        genders = {GENDERS[t.strip().lower()] for t in p.get("tags") or [] if t.strip().lower() in GENDERS}
+        if len(genders) == 1:
+            new["category"] = genders.pop()
+        size = ((p.get("size") or {}).get("value") or "").strip()
+        if size:
+            new["size"] = size
+        desc = p.get("descriptionHtml") or ""
+        if desc.strip():
+            new["shopify_description"] = desc
     bc = re.sub(r"\s", "", v.get("barcode") or "")
     if re.fullmatch(r"\d{8,14}", bc):
         new["barcode"] = bc
