@@ -44,8 +44,14 @@ How it works:
 Not caught: a price changed ONLY in a Markets catalog (Asia, Kuwait ...) without any other change to the product
 (Shopify sends no message for that and does not mark the product changed). It comes in with the next change.
 
-Switch: Render env SHOPIFY_PRODUCTS_IN=off stops it. For now it only runs on the test site (TEST_SITE=on) and never
-on the production database.
+Switch: Render env SHOPIFY_PRODUCTS_IN=off stops it on the test site.
+PRODUCTION (2026-12-25, user: "push shopify product sync to production (Shopify product changes should arrive within
+1-2 minutes)"): on the live site it starts ONLY when Render env SHOPIFY_PRODUCTS_IN=on is added, so /shopify-products/
+test?sku=XXX can first show what WOULD change for a few products (nothing saved). There the store's webhooks are created
+only when SHOPIFY_PRODUCTS_WEBHOOK_SECRET (the app's API secret key) is set - without it Shopify's messages would all be
+refused (as on the test site) and Shopify warns about failing webhooks; the 45-second check alone brings changes in
+1-2 minutes. Reading is gentle on every site: it waits while less than half of Shopify's allowance is left, so the
+price pushes (Run 2 / Update price) never find Shopify busy because of it.
 Links (with ?secret=RUN_SECRET): /shopify-products/status, /shopify-products/run (check now),
   /shopify-products/test?sku=XXX (reads that product from Shopify and shows what WOULD change; nothing saved).
 
@@ -102,21 +108,33 @@ CT_COLS = ["brand", "barcode", "uae_price", "product_name"]     # also on the Co
 
 TEST_SITE = os.environ.get("TEST_SITE", "off").lower() in ("on", "1", "true", "yes")
 SWITCH = os.environ.get("SHOPIFY_PRODUCTS_IN", "on").lower() not in ("off", "0", "false", "no")
+SWITCHED_ON = os.environ.get("SHOPIFY_PRODUCTS_IN", "").lower() in ("on", "1", "true", "yes")   # set on purpose
+KEEP_FREE = 0.5                          # leave at least half of Shopify's allowance for the other jobs
 _hooks = {}
 _webhooks_done = {"at": 0.0, "ok": False}
 _next_check = {"at": 0.0}                # after a failed check: wait before the next try
 
 
 def on():
-    """True when this website may run it: switch on, test site, not the production database, Shopify set up."""
+    """True when this website may run it. Test site: unless SHOPIFY_PRODUCTS_IN=off (never on the production database).
+    Live site (2026-12-25): only when SHOPIFY_PRODUCTS_IN=on is set in Render."""
     import shopify_create as sc
-    if not (SWITCH and TEST_SITE and sc.SHOP and sc.TOKEN and os.environ.get("FF_DATABASE_URL")):
+    if not (sc.SHOP and sc.TOKEN and os.environ.get("FF_DATABASE_URL")):
+        return False
+    if not TEST_SITE:
+        return SWITCHED_ON
+    if not SWITCH:
         return False
     try:
         from newdb import db_name, PRODUCTION_DB
         return db_name() != PRODUCTION_DB
     except Exception:
         return False
+
+
+def webhooks_wanted():
+    """Test site: always. Live site: only with SHOPIFY_PRODUCTS_WEBHOOK_SECRET (see the top of this file)."""
+    return TEST_SITE or bool(os.environ.get("SHOPIFY_PRODUCTS_WEBHOOK_SECRET"))
 
 
 def money(v):
@@ -141,7 +159,9 @@ def sku_key(s):
 
 # ============================================================ SECTION 2: reading Shopify
 def gql(query, variables=None):
-    """GraphQL with waits when Shopify is busy. Returns data; raises on real errors."""
+    """GraphQL with waits when Shopify is busy. Returns data; raises on real errors.
+    2026-12-25 (production): after each answer, when less than half of Shopify's allowance is left, it waits until half
+    is back, so the price pushes running at the same time always have room."""
     import shopify_create as sc
     for attempt in range(6):
         res = sc.shopify_graphql(query, variables)
@@ -151,6 +171,13 @@ def gql(query, variables=None):
             continue
         if errs:
             raise RuntimeError(f"Shopify: {str(errs)[:300]}")
+        try:
+            t = ((res.get("extensions") or {}).get("cost") or {}).get("throttleStatus") or {}
+            have, most, rate = float(t["currentlyAvailable"]), float(t["maximumAvailable"]), float(t["restoreRate"])
+            if have < most * KEEP_FREE and rate > 0:
+                time.sleep(min(20.0, (most * KEEP_FREE - have) / rate))
+        except (KeyError, TypeError, ValueError):
+            pass
         return res.get("data") or {}
     raise RuntimeError("Shopify stayed busy (THROTTLED)")
 
@@ -617,6 +644,8 @@ def site_url():
 
 def ensure_webhooks():
     """Create the 4 webhooks in the store (once; again every hour while it failed). Returns a short report."""
+    if not webhooks_wanted():
+        return {"skipped": "live site without SHOPIFY_PRODUCTS_WEBHOOK_SECRET: only the 45-second check"}
     url = site_url()
     if not url:
         return {"skipped": "RENDER_EXTERNAL_URL not set (not on Render)"}
@@ -660,7 +689,8 @@ def tick():
                 _webhooks_done["at"] = time.time()
                 try:
                     rep = ensure_webhooks()
-                    _webhooks_done["ok"] = all(v in ("already there", "created") for v in rep.values()) and bool(rep)
+                    _webhooks_done["ok"] = (all(v in ("already there", "created") for v in rep.values()) and bool(rep)
+                                            or "skipped" in rep)
                 except Exception as ex:
                     rep = {"error": str(ex)[:200]}
                 log(f"[SHOPIFY-PRODUCTS] webhooks in the store: {rep}")
@@ -784,6 +814,7 @@ def products_status():
     keys = [k for k in ("SHOPIFY_PRODUCTS_WEBHOOK_SECRET", "SHOPIFY_CLIENT_SECRET", "SHOPIFY_WEBHOOK_SECRET")
             if os.environ.get(k)]                                       # names only, never the values
     return jsonify({"running_here": on(), "store": sc.SHOP, "webhook_url": site_url() + WEBHOOK_PATH,
+                    "webhooks_wanted": webhooks_wanted(),
                     "check_every_seconds": CHECK_SECONDS, "shopify_access": access, "signature_keys_set": keys,
                     "refused_messages": state.get("refused"),
                     "waiting": state.get("waiting") or {}, "last_check": state.get("last_check"),
@@ -797,7 +828,7 @@ def products_run():
     if not _secret_ok():
         return jsonify({"ok": False, "error": "wrong secret"}), 403
     if not on():
-        return jsonify({"ok": False, "error": "not running on this site (test site only, SHOPIFY_PRODUCTS_IN)"})
+        return jsonify({"ok": False, "error": "not running on this site (live site: needs SHOPIFY_PRODUCTS_IN=on)"})
 
     def job():
         conn = _hooks["connect"]()
@@ -850,4 +881,4 @@ def init(connect):
         log(f"[SHOPIFY-PRODUCTS] started: product changes in {__import__('shopify_create').SHOP} come in "
             f"(messages + a check every {CHECK_SECONDS} s)")
     else:
-        log("[SHOPIFY-PRODUCTS] not started (test site only, SHOPIFY_PRODUCTS_IN, Shopify / database setup)")
+        log("[SHOPIFY-PRODUCTS] not started (live site: needs SHOPIFY_PRODUCTS_IN=on; or Shopify / database setup)")
