@@ -91,6 +91,10 @@ NAME_RE = re.compile(r"^[a-z0-9._-]{2,30}$")      # allowed usernames
 # MAIN ADMIN (owner): always an active admin. Other admins cannot change its password, make it a user,
 # disable it or remove it - only the main admin can change its own password. Change the name here if needed.
 MAIN_ADMIN = "ashref"
+# TEST SITE (2026-12-25, user: "first do in test and in test make ahsana as super admin"): more than one super admin.
+# MAIN_ADMINS = every super admin (role main_admin, same protection as the main admin). ahsana only on the test site.
+MAIN_ADMINS = {MAIN_ADMIN} | ({"ahsana"} if os.environ.get("TEST_SITE", "off").lower() in ("on", "1", "true", "yes")
+                              else set())
 MIN_PASSWORD = 8                                  # for new / changed passwords (old ones keep working)
 # QA FIX QA-7 (2026-12-18, user: "fix QA-6 to QA-9"): before, any 8 characters were enough ("password" was accepted).
 # New / changed passwords now also need a letter AND a number, must not be a well-known password and must not
@@ -407,7 +411,7 @@ def reset_admin_from_env():
     try:
         conn, cur = users_db()
         t, rc, _ = utab()
-        role = "main_admin" if (_moved["ok"] and name == MAIN_ADMIN) else "admin"
+        role = "main_admin" if (_moved["ok"] and name in MAIN_ADMINS) else "admin"
         cur.execute(f"""INSERT INTO {t} (username, password_hash, {rc}, active, created_by)
                        VALUES (%s, %s, %s, TRUE, 'RESET_ADMIN')
                        ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash,
@@ -559,6 +563,14 @@ def current_role(username, mark=None):
     return row["role"], row["perms"]
 
 
+def is_super_admin():
+    """True for a super admin (role main_admin). 2026-12-25, user: "edit option for sku prefix only for superadmin"."""
+    try:
+        return g.get("role") == "main_admin" and bool(g.get("user"))
+    except RuntimeError:                                   # outside a web request
+        return False
+
+
 def is_admin():
     """True for users who may manage users (role Admin / Main admin). Other buttons check their own permission
     with can(...)."""
@@ -574,7 +586,7 @@ def list_users():
             t, rc, now = utab()
             cur.execute(f"SELECT *, {rc} AS role, GREATEST(0, CEIL(EXTRACT(EPOCH FROM (locked_until - {now})) / 60))::int "
                         f"AS lock_left FROM {t} ORDER BY username")
-            out += [{**r, "fixed": False, "locked": lock_minutes_left(r), "main": r["username"] == MAIN_ADMIN}
+            out += [{**r, "fixed": False, "locked": lock_minutes_left(r), "main": r["username"] in MAIN_ADMINS}
                     for r in cur.fetchall()]
             conn.commit()
         finally:
@@ -590,10 +602,11 @@ def init_auth(app):
     """Turn on the login check for every request."""
     app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
     app.jinja_env.globals["can"] = can                       # pages: {% if can('items.edit') %} (role management)
+    app.jinja_env.globals["is_super_admin"] = is_super_admin  # pages: {% if is_super_admin() %} (2026-12-25)
     if not os.environ.get("SECRET_KEY"):
         auth_log("[AUTH] SECRET_KEY not set -> everyone has to log in again after each deploy")
     import_env_users()                                        # one-time move of old Render USERS
-    auth_log(f"[USERS] Main admin: '{MAIN_ADMIN}' (protected - other admins cannot change it)")
+    auth_log(f"[USERS] Super admins: {sorted(MAIN_ADMINS)} (protected - other admins cannot change them)")
     reset_admin_from_env()                                    # emergency reset (only when RESET_ADMIN is set)
     app.permanent_session_lifetime = timedelta(days=30)      # stay logged in for 30 days
     app.config["SESSION_COOKIE_HTTPONLY"] = True
@@ -754,8 +767,8 @@ def admin_only():
 def editable(name, action="change"):
     """Error text when this user cannot be changed on the page, else None.
     The main admin can only change its own password - nothing else, by nobody."""
-    if name == MAIN_ADMIN and not (action == "password" and g.user == MAIN_ADMIN):
-        auth_log(f"[USERS] Refused: {g.user} tried to {action} the main admin '{MAIN_ADMIN}'")
+    if name in MAIN_ADMINS and not (action == "password" and g.user == name):      # 2026-12-25: several super admins
+        auth_log(f"[USERS] Refused: {g.user} tried to {action} the super admin '{name}'")
         return f"'{name}' is the super admin and cannot be changed by other users."
     if not db_user(name):
         return f"User '{name}' not found."
