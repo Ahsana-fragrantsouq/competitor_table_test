@@ -347,6 +347,10 @@ _auth_module.OPEN_PATHS.add("/shopify-in/webhook")     # Shopify cannot log in: 
 import shopify_products_in
 app.register_blueprint(shopify_products_in.shopify_products_in_bp)
 _auth_module.OPEN_PATHS.add(shopify_products_in.WEBHOOK_PATH)   # Shopify cannot log in: its signature is checked
+# TEST SITE (2026-12-29, user: "if any new orders comes in amazon instantly update in competitor system like shopify
+# doing .first do in test"): Amazon.ae orders come into the Orders page by themselves (amazon_in.py; read only on Amazon)
+import amazon_in
+app.register_blueprint(amazon_in.amazon_in_bp)
 if price_check_bp is not None:
     app.register_blueprint(price_check_bp)
     print("[PC] Daily price check routes registered: /price-check/run, /price-check/status", flush=True)
@@ -3739,6 +3743,7 @@ whatsapp.init(connect=pg_conn)                                 # CRM -> WhatsApp
 crm_new.init(connect=pg_conn)                                  # CRM -> Create new order / customer (crm_new.py)
 shopify_in.init(connect=pg_conn)                               # Website orders / customers straight from Shopify (shopify_in.py)
 shopify_products_in.init(connect=pg_conn)                      # Product changes in Shopify -> Item Master (shopify_products_in.py)
+amazon_in.init(connect=pg_conn)                                # Amazon.ae orders every 2 minutes (amazon_in.py)
 extractor.init(connect=pg_conn)                                # Perfume photo extractor (extractor.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),
