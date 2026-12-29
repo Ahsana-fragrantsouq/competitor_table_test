@@ -61,6 +61,7 @@ SHIPPING = {"unfulfilled": ("New", "gold"), "partial": ("Partly shipped", "orang
 def shipping_mode(name):
     """Shipping method the customer chose, as Shopify / Amazon call it -> (word, colour). "Expedited Shipping" ->
     Expedited, "Standard Shipping" -> Standard; any other name (Europe Shipping ...) is shown as it is. None = not known
+    raw 'ship_method' = read once from the live store for website orders that came through Airtable (2026-12-29).
     (orders copied from Airtable and orders made by hand have none): nothing is shown."""
     name = " ".join(str(name or "").split())
     if not name:
@@ -120,7 +121,8 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
         SELECT o.id, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
                o.fulfillment_status, o.ship_by, o.courier, o.tracking_number, o.raw->'shipments' AS shipments, ch.name AS channel,
                COALESCE(o.raw->'shopify'->'shipping_lines'->0->>'title',
-                        o.raw->'amazon'->>'ShipmentServiceLevelCategory') AS ship_method,
+                        o.raw->'amazon'->>'ShipmentServiceLevelCategory',
+                        o.raw->>'ship_method') AS ship_method,
                (o.order_date AT TIME ZONE 'Asia/Dubai')::date AS order_day,
                c.name AS customer, c.phone_e164 AS phone,
                o.raw->'order'->>'Payment Status' AS airtable_payment,
