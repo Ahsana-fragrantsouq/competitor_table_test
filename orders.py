@@ -52,8 +52,25 @@ CRM_OPTIONS = [("crm-orders", "/orders", "Orders"), ("crm-customers", "/customer
 PAYMENT = {"pending": ("Pending", "gold"), "paid": ("Paid", "green"), "partially_paid": ("Partially paid", "gold"),
            "refunded": ("Refunded", "red"), "partially_refunded": ("Partially refunded", "red"),
            "voided": ("Cancelled / failed", "red")}
-SHIPPING = {"unfulfilled": ("New", "gold"), "partial": ("Partly shipped", "gold"), "fulfilled": ("Shipped", "blue"),
-            "delivered": ("Delivered", "green"), "returned": ("Returned", "red"), "cancelled": ("Cancelled", "red")}
+# TEST SITE (2026-12-29, user: "in orders add add shipping status (new,shipped etc different status with different colours)
+# near order number and shipping mode near payment status (standard or expedited)"): every status has its own colour
+SHIPPING = {"unfulfilled": ("New", "gold"), "partial": ("Partly shipped", "orange"), "fulfilled": ("Shipped", "blue"),
+            "delivered": ("Delivered", "green"), "returned": ("Returned", "purple"), "cancelled": ("Cancelled", "red")}
+
+
+def shipping_mode(name):
+    """Shipping method the customer chose, as Shopify / Amazon call it -> (word, colour). "Expedited Shipping" ->
+    Expedited, "Standard Shipping" -> Standard; any other name (Europe Shipping ...) is shown as it is. None = not known
+    (orders copied from Airtable and orders made by hand have none): nothing is shown."""
+    name = " ".join(str(name or "").split())
+    if not name:
+        return None
+    low = name.lower()
+    if "expedited" in low or "express" in low:
+        return "Expedited", "teal"
+    if "standard" in low:
+        return "Standard", ""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)[:60], ""            # Amazon: NextDay -> Next Day
 
 
 # ============================================================ SECTION 2: read orders
@@ -102,6 +119,8 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
     cur.execute(f"""
         SELECT o.id, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
                o.fulfillment_status, o.ship_by, o.courier, o.tracking_number, o.raw->'shipments' AS shipments, ch.name AS channel,
+               COALESCE(o.raw->'shopify'->'shipping_lines'->0->>'title',
+                        o.raw->'amazon'->>'ShipmentServiceLevelCategory') AS ship_method,
                (o.order_date AT TIME ZONE 'Asia/Dubai')::date AS order_day,
                c.name AS customer, c.phone_e164 AS phone,
                o.raw->'order'->>'Payment Status' AS airtable_payment,
@@ -135,6 +154,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
         if r["payment_status"] == "voided" and r["airtable_payment"]:
             r["pay_word"] = r["airtable_payment"]
         r["ship_word"], r["ship_colour"] = SHIPPING[r["fulfillment_status"]]
+        r["ship_mode"] = shipping_mode(r["ship_method"])
     return rows, total, page
 
 
@@ -142,7 +162,8 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
 # the look of all CRM pages (customers.py uses it too)
 CRM_CSS = """
  :root{--bg:#1c1b19;--card:#252420;--line:#3a3833;--text:#f2efe9;--muted:#a9a397;--gold:#d8b76e;
-       --green:#8cc58c;--red:#e0806c;--blue:#8fb8de}
+       --green:#8cc58c;--red:#e0806c;--blue:#8fb8de;
+       --orange:#e8a05c;--purple:#bda2e6;--teal:#6fd0c0}
  *{box-sizing:border-box}
  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,Segoe UI,Arial,sans-serif}
  .page{max-width:none;margin:0 auto;padding:22px 18px 40px}   /* FULL WIDTH (2026-12-18, user: "i want to change the whole competitor system's with as full size"): no 920px limit */
@@ -166,6 +187,8 @@ CRM_CSS = """
  .tags{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px}
  .tag{font-size:13px;font-weight:600;border-radius:999px;padding:4px 12px;border:1px solid;color:var(--muted)}
  .tag.gold{color:var(--gold)} .tag.green{color:var(--green)} .tag.red{color:var(--red)} .tag.blue{color:var(--blue)}
+ .tag.orange{color:var(--orange)} .tag.purple{color:var(--purple)} .tag.teal{color:var(--teal)}
+ .title .tag{display:inline-block;margin-left:8px;vertical-align:2px;white-space:nowrap}
  .facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px 18px;margin:0}
  .facts dt{color:var(--muted);font-size:13px} .facts dd{margin:2px 0 0;font-size:15px;overflow-wrap:anywhere}
  .facts a{color:var(--gold)}
@@ -220,13 +243,14 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 {% for o in rows %}
 <div class="card">
   <div class="titlerow">
-    <div><div class="title">Order {{ o.order_number or '(no number)' }}</div>
+    <div><div class="title">Order {{ o.order_number or '(no number)' }}
+        <span class="tag {{ o.ship_colour }}">{{ o.ship_word }}</span></div>
       <div class="cust">{% if o.customer_id %}<a href="/customers/{{ o.customer_id }}">{{ o.customer or '(no name)' }}</a>{% if o.phone %} · {{ o.phone }}{% endif %}{% else %}No customer{% endif %}</div></div>
     <div class="total">{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}</div>
   </div>
   <div class="tags"><span class="tag">Sales channel: {{ o.channel }}</span>
     <span class="tag {{ o.pay_colour }}">Payment: {{ o.pay_word }}</span>
-    <span class="tag {{ o.ship_colour }}">Shipping: {{ o.ship_word }}</span></div>
+    {% if o.ship_mode %}<span class="tag {{ o.ship_mode[1] }}">Shipping mode: {{ o.ship_mode[0] }}</span>{% endif %}</div>
   <dl class="facts">
     <div><dt>Order date</dt><dd>{{ o.order_day.strftime('%d %b %Y') }}</dd></div>
     <div><dt>Shipping date (ship by)</dt><dd>{{ o.ship_by.strftime('%d %b %Y') if o.ship_by else '-' }}</dd></div>
