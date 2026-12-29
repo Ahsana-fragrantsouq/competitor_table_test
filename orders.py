@@ -9,10 +9,11 @@ Shows the orders copied from Airtable by /newdb-orders/run (newdb.py SECTION 3m)
 sales.order_lines, sales.payments (payment reference), crm.customers. Newest order first, search + 3 filters.
 Packing slip: taken off the page 2026-12-15 (user: "remove packing slip from orders"); the files are deleted too
 (newdb.py delete_packing_slips).
-Nothing can be changed here except the payment reference (Airtable has none filled in, so it is typed here).
+Changed here: the payment reference (Airtable has none filled in, so it is typed here) and, 2026-12-29, the shipping
+status with the button "Mark as fulfilled" (carrier + tracking number, fulfillment.py).
 Copying from Airtable again keeps the payment references typed here.
 
-Who: permission crm.view = see the page, crm.edit = type a payment reference, crm.create = Create new order,
+Who: permission crm.view = see the page, crm.edit = type a payment reference / Mark as fulfilled, crm.create = Create new order,
 crm.delete = Remove (Settings -> Role management; 2026-12-19, user: "seperate options for create ,edit ,delete").
 
 Where things are:
@@ -23,11 +24,13 @@ Where things are:
 """
 
 import re
+from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
 import psycopg2.extras
 from flask import Blueprint, g, jsonify, render_template_string, request
 
+import fulfillment
 from auth import can
 
 orders_bp = Blueprint("orders", __name__)
@@ -98,7 +101,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
     page = min(page, max(1, -(-total // PER_PAGE)))
     cur.execute(f"""
         SELECT o.id, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
-               o.fulfillment_status, o.ship_by, ch.name AS channel,
+               o.fulfillment_status, o.ship_by, o.courier, o.tracking_number, o.raw->'shipments' AS shipments, ch.name AS channel,
                (o.order_date AT TIME ZONE 'Asia/Dubai')::date AS order_day,
                c.name AS customer, c.phone_e164 AS phone,
                o.raw->'order'->>'Payment Status' AS airtable_payment,
@@ -113,12 +116,17 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
     rows = [dict(r) for r in cur.fetchall()]
     lines = {}
     if rows:
-        cur.execute("""SELECT order_id, sku, title, qty, unit_price, line_total FROM sales.order_lines
+        cur.execute("""SELECT id, order_id, sku, title, qty, unit_price, line_total FROM sales.order_lines
                        WHERE order_id = ANY(%s) ORDER BY id""", ([r["id"] for r in rows],))
         for ln in cur.fetchall():
             lines.setdefault(ln["order_id"], []).append(ln)
     for r in rows:
         r["lines"] = lines.get(r["id"], [])
+        for ln, left in zip(r["lines"], fulfillment.remaining(r["lines"], r["shipments"])):
+            ln["left"] = left                                # pieces still to send (Mark as fulfilled)
+        for s in r["shipments"] or []:
+            s["day"] = datetime.strptime(s["at"][:19], "%Y-%m-%dT%H:%M:%S") + timedelta(hours=4)      # UTC -> Dubai
+            s["day"] = s["day"].strftime("%d %b %Y")
         names = r["airtable_products"]                       # old orders: a product on the order itself, no lines
         r["airtable_products"] = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
         r["pieces"] = sum(ln["qty"] for ln in r["lines"])
@@ -225,12 +233,15 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
     <div><dt>Order ID</dt><dd>{{ o.id }}</dd></div>
     <div><dt>Channel order ID</dt><dd>{{ o.external_order_id or '-' }}</dd></div>
     <div><dt>Shopify order no</dt><dd>{{ o.shopify_order_no or '-' }}</dd></div>
+    <div><dt>Shipping carrier</dt><dd>{{ o.courier or '-' }}</dd></div>
+    <div><dt>Tracking number</dt><dd>{{ o.tracking_number or '-' }}</dd></div>
     <div><dt>Payment reference</dt><dd>
       {% if can('crm.edit') %}<form class="ref" data-id="{{ o.id }}"><input name="reference" maxlength="200" autocomplete="off"
         aria-label="Payment reference of order {{ o.order_number or o.id }}" value="{{ o.payment_reference or '' }}"><button type="submit">Save</button></form>
         <div class="said" role="status"></div>
       {% else %}{{ o.payment_reference or '-' }}{% endif %}</dd></div>
   </dl>
+  """ + fulfillment.FORM_HTML + """
   <div class="foot">
   {% if can('crm.delete') %}<button type="button" class="remove" data-id="{{ o.id }}" data-name="{{ o.order_number or '(no number)' }}"
     data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}">Remove</button>{% endif %}
@@ -281,6 +292,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
         .then(function () { b.disabled = false; });
     });
   });
+""" + fulfillment.FORM_JS + """
 </script>
 {% endif %}
 </div></body></html>"""
@@ -294,7 +306,7 @@ def orders_page():
         page = max(1, int(request.args.get("page", "1")))
     except ValueError:
         page = 1
-    rows, total, channels = [], 0, []
+    rows, total, channels, carriers = [], 0, [], []
     conn = _hooks["connect"]()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
@@ -305,6 +317,7 @@ def orders_page():
                            WHERE EXISTS (SELECT 1 FROM sales.orders o WHERE o.channel_code = c.code) ORDER BY name""")
             channels = [(r["code"], r["name"]) for r in cur.fetchall()]
             rows, total, page = find_orders(cur, page=page, **f)
+            carriers = fulfillment.carriers(cur)
     finally:
         conn.close()
 
@@ -313,7 +326,7 @@ def orders_page():
     log(f"[ORDERS] page shown to {g.get('user')}: {total} orders, page {page}" + ("" if ready else " (not copied yet)"))
     return render_template_string(
         ORDERS_HTML, nav_html=competitors_page.render_nav("crm", "crm-orders", counts), nav_css=competitors_page.NAV_CSS,
-        crm_css=CRM_CSS,
+        crm_css=CRM_CSS + fulfillment.FORM_CSS, carriers=carriers,
         ready=ready, rows=rows, total=total, page=page, pages=max(1, -(-total // PER_PAGE)), link=link, can=can,
         channels=channels, payments=[(k, v[0]) for k, v in PAYMENT.items()],
         shippings=[(k, v[0]) for k, v in SHIPPING.items()], **f)

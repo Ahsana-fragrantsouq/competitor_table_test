@@ -328,6 +328,8 @@ from roles import roles_bp                           # Settings -> Role manageme
 app.register_blueprint(roles_bp)
 import orders                                        # CRM -> Orders page /orders (orders.py, 2026-12-15)
 app.register_blueprint(orders.orders_bp)
+import fulfillment                                   # Orders -> Mark as fulfilled (fulfillment.py, 2026-12-29)
+app.register_blueprint(fulfillment.fulfillment_bp)
 import customers                                     # CRM -> Customers page /customers (customers.py, 2026-12-15)
 app.register_blueprint(customers.customers_bp)
 import whatsapp                                      # CRM -> WhatsApp messages page /whatsapp (whatsapp.py, 2026-12-17)
