@@ -152,6 +152,12 @@ def call(method, path, params=None, body=None, access=None, waits=None):
         r = requests.request(method, ENDPOINT + path, params=params, json=body, timeout=TIMEOUT,
                              headers={"x-amz-access-token": access or token(), "content-type": "application/json",
                                       "user-agent": "CompetitorTable/1.0 (Language=Python)"})
+        if r.status_code in (401, 403, 429) and "unauthorized" in r.text.lower():
+            # 2026-12-29 (test): Amazon answered 429 with "The LWA secret token you provided has expired" = the Amazon
+            # app's client secret ran out (Amazon makes them expire). Waiting never helps: say so straight away.
+            why = "the Amazon app's client secret has EXPIRED - make a new one in Amazon's developer console and put " \
+                  "it in AMAZON_CLIENT_SECRET" if "expired" in r.text.lower() else "Amazon refused the keys"
+            return 401, {"errors": [{"message": f"{why} (Amazon said: {r.text[:200]})"}]}
         if r.status_code == 429:
             if attempt >= len(waits):
                 break
@@ -638,7 +644,7 @@ def amazon_test():
         if not ext:
             # 2026-12-29: first the login (keys), then ONE small order-list question; Amazon allows ~1 a minute and the
             # 2-minute check uses the same allowance, so "busy" here does not mean something is wrong
-            token()
+            token()                                                    # (only the login; the calls below test the keys)
             # a different Amazon question with its own allowance: shows the app is allowed in for this seller
             ps, pd = call("GET", "/sellers/v1/marketplaceParticipations", waits=[])
             seller = ("works: " + ", ".join(sorted({(m.get("marketplace") or {}).get("countryCode") or "?"
@@ -647,15 +653,15 @@ def amazon_test():
                                 "CreatedAfter": (datetime.now(timezone.utc) - timedelta(days=3)).strftime(
                                     "%Y-%m-%dT%H:%M:%SZ")}, waits=[])
             if status == 429:
-                return jsonify({"ok": True, "amazon_login": "works (keys are right)", "seller_account": seller,
+                return jsonify({"ok": True, "amazon_login": "token received", "seller_account": seller,
                                 "order_list_answer": amazon_error(status, data),
                                 "order_list": "Amazon busy right now (it allows about one order list a minute and the "
                                               "2-minute check shares it) - open this link again in 1-2 minutes, or "
                                               "see /amazon-in/status"})
             if status != 200:
-                return jsonify({"ok": False, "amazon_login": "works (keys are right)", "error": amazon_error(status, data)})
+                return jsonify({"ok": False, "amazon_login": "token received", "error": amazon_error(status, data)})
             orders = (data.get("payload") or {}).get("Orders") or []
-            return jsonify({"ok": True, "amazon_login": "works (keys are right)", "seller_account": seller,
+            return jsonify({"ok": True, "amazon_login": "token received", "seller_account": seller,
                             "order_list": "works",
                             "newest_orders_last_3_days": [{"amazon_order": o.get("AmazonOrderId"),
                                                            "status": o.get("OrderStatus"), "date": o.get("PurchaseDate")}
