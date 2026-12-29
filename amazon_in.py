@@ -129,14 +129,21 @@ def token():
     return _token["value"]
 
 
-def call(method, path, params=None, body=None, access=None):
-    """One Amazon call. Waits and tries again when Amazon says 'too many' (429). Returns (status, json)."""
-    for attempt in range(4):
+BUSY_WAITS = [5, 15, 30, 60, 60]           # 2026-12-29: Amazon's order list allows ~1 question a minute -> wait long enough
+
+
+def call(method, path, params=None, body=None, access=None, waits=None):
+    """One Amazon call. Waits and tries again when Amazon says 'too many' (429). Returns (status, json).
+    waits = seconds to wait after each 429 (default BUSY_WAITS; the test link uses a short list to answer quickly)."""
+    waits = BUSY_WAITS if waits is None else waits
+    for attempt in range(len(waits) + 2):
         r = requests.request(method, ENDPOINT + path, params=params, json=body, timeout=TIMEOUT,
                              headers={"x-amz-access-token": access or token(), "content-type": "application/json",
                                       "user-agent": "CompetitorTable/1.0 (Language=Python)"})
         if r.status_code == 429:
-            time.sleep(min(60.0, float(r.headers.get("Retry-After") or 0) or 2.0 * (attempt + 1) ** 2))
+            if attempt >= len(waits):
+                break
+            time.sleep(waits[attempt])
             continue
         if r.status_code == 403 and "expired" in r.text.lower() and not access:
             _token.update(value="", until=0.0)                          # token ended early: once more with a new one
@@ -173,7 +180,7 @@ def changed_orders(since):
 
 
 def order_one(order_id):
-    status, data = call("GET", f"/orders/v0/orders/{order_id}")
+    status, data = call("GET", f"/orders/v0/orders/{order_id}", waits=[3, 10])     # test link only: answer quickly
     if status != 200:
         raise RuntimeError(amazon_error(status, data))
     return data.get("payload") or {}
@@ -586,11 +593,24 @@ def amazon_test():
     ext = (request.args.get("order") or "").strip()
     try:
         if not ext:
-            orders = changed_orders(datetime.now(timezone.utc) - timedelta(days=2))
-            return jsonify({"ok": True, "amazon_connection": "works", "orders_changed_last_2_days": len(orders),
-                            "newest": [{"amazon_order": o.get("AmazonOrderId"), "status": o.get("OrderStatus"),
-                                        "date": o.get("PurchaseDate")} for o in
-                                       sorted(orders, key=lambda x: x.get("PurchaseDate") or "", reverse=True)[:5]]})
+            # 2026-12-29: first the login (keys), then ONE small order-list question; Amazon allows ~1 a minute and the
+            # 2-minute check uses the same allowance, so "busy" here does not mean something is wrong
+            token()
+            status, data = call("GET", "/orders/v0/orders", {"MarketplaceIds": MARKETPLACE, "MaxResultsPerPage": 5,
+                                "CreatedAfter": (datetime.now(timezone.utc) - timedelta(days=3)).strftime(
+                                    "%Y-%m-%dT%H:%M:%SZ")}, waits=[3])
+            if status == 429:
+                return jsonify({"ok": True, "amazon_login": "works (keys are right)",
+                                "order_list": "Amazon busy right now (it allows about one order list a minute and the "
+                                              "2-minute check shares it) - open this link again in 1-2 minutes, or "
+                                              "see /amazon-in/status"})
+            if status != 200:
+                return jsonify({"ok": False, "amazon_login": "works (keys are right)", "error": amazon_error(status, data)})
+            orders = (data.get("payload") or {}).get("Orders") or []
+            return jsonify({"ok": True, "amazon_login": "works (keys are right)", "order_list": "works",
+                            "newest_orders_last_3_days": [{"amazon_order": o.get("AmazonOrderId"),
+                                                           "status": o.get("OrderStatus"), "date": o.get("PurchaseDate")}
+                                                          for o in orders]})
         o = order_one(ext)
         if not o:
             return jsonify({"ok": False, "error": f"order {ext} not found at Amazon"})
