@@ -82,6 +82,16 @@ CHECK_SECONDS = 120                      # ask Amazon every 2 minutes
 OVERLAP_MINUTES = 10                     # each check looks back a little further (Amazon can show a change late)
 FIRST_DAYS = 30                          # first check: at most this far back
 SLICE_DAYS = 1                           # 2026-12-29: one day per Amazon question, progress kept after each day
+# 2026-12-29 (test: Amazon refused every order-list question): the website runs several processes and each one retried
+# on its own, so together they asked Amazon far more than its ~1 order list a minute. Now ONE schedule for all of them,
+# kept in the database: at most one order-list question every ASK_GAP_SECONDS, and after "busy" nobody asks again for
+# BUSY_PAUSE_SECONDS. A busy answer is never retried at once (one question = one request).
+ASK_GAP_SECONDS = 65
+BUSY_PAUSE_SECONDS = 180
+
+
+class Busy(Exception):
+    """Amazon said 'too many' (429) to the order list."""
 KEEP_RESULTS = 40                        # last results shown on /amazon-in/status
 TIMEOUT = 30
 TEST_SITE = os.environ.get("TEST_SITE", "off").lower() in ("on", "1", "true", "yes")
@@ -173,7 +183,9 @@ def changed_orders(since, until=None):
             params["LastUpdatedAfter"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
             if until:
                 params["LastUpdatedBefore"] = until.strftime("%Y-%m-%dT%H:%M:%SZ")
-        status, data = call("GET", "/orders/v0/orders", params)
+        status, data = call("GET", "/orders/v0/orders", params, waits=[])
+        if status == 429:
+            raise Busy(amazon_error(status, data))
         if status != 200:
             raise RuntimeError(amazon_error(status, data))
         p = data.get("payload") or {}
@@ -181,7 +193,7 @@ def changed_orders(since, until=None):
         nxt = p.get("NextToken")
         if not nxt:
             return out
-        time.sleep(1)
+        time.sleep(ASK_GAP_SECONDS)                                    # next page = next question: same gap
 
 
 def order_one(order_id):
@@ -472,13 +484,26 @@ def check(conn, force=False):
     if last and not force and datetime.fromisoformat(last) > now - timedelta(seconds=CHECK_SECONDS):
         conn.rollback()
         return None
+    wait_until = max([datetime.fromisoformat(state[k]) + timedelta(seconds=g) for k, g in
+                      (("asked_at", ASK_GAP_SECONDS), ("busy_at", BUSY_PAUSE_SECONDS)) if state.get(k)] or [now])
+    if now < wait_until:                                               # shared by every website process
+        conn.rollback()
+        return None
     since = (datetime.fromisoformat(last) - timedelta(minutes=OVERLAP_MINUTES)) if last else first_since(cur)
     conn.rollback()
     latest = now - timedelta(minutes=3)                                # Amazon: "before" must be 2+ minutes ago
     until = min(latest, since + timedelta(days=SLICE_DAYS))
     if until <= since:
         return 0
-    orders = changed_orders(since, until)
+    _save_state(conn, asked_at=now.isoformat(timespec="seconds"))
+    try:
+        orders = changed_orders(since, until)
+    except Busy as ex:
+        _save_state(conn, busy_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    last_error={"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                "error": f"{ex} - next question in {BUSY_PAUSE_SECONDS // 60} minutes"})
+        log(f"[AMAZON-IN] Amazon busy - next question in {BUSY_PAUSE_SECONDS // 60} minutes")
+        return None
     seen = {k: v for k, v in (state.get("seen") or {}).items() if v >= since.isoformat()}  # forget older than the window
     results = []
     for o in sorted(orders, key=lambda x: x.get("PurchaseDate") or ""):
@@ -571,6 +596,7 @@ def amazon_status():
                     "buyer_details": "refused by Amazon (tried again hourly)" if time.time() < _pii["refused_until"]
                     else "asked for each new order", "first_check": state.get("first_check"),
                     "last_check": state.get("last_check"), "last_check_report": state.get("last_check_report"),
+                    "last_order_list_question": state.get("asked_at"), "amazon_busy_at": state.get("busy_at"),
                     "last_error": state.get("last_error"), "last_results": state.get("last_results") or []})
 
 
@@ -611,7 +637,7 @@ def amazon_test():
             token()
             status, data = call("GET", "/orders/v0/orders", {"MarketplaceIds": MARKETPLACE, "MaxResultsPerPage": 5,
                                 "CreatedAfter": (datetime.now(timezone.utc) - timedelta(days=3)).strftime(
-                                    "%Y-%m-%dT%H:%M:%SZ")}, waits=[3])
+                                    "%Y-%m-%dT%H:%M:%SZ")}, waits=[])
             if status == 429:
                 return jsonify({"ok": True, "amazon_login": "works (keys are right)",
                                 "order_list": "Amazon busy right now (it allows about one order list a minute and the "
