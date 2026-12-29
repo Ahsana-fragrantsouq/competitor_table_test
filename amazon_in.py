@@ -164,8 +164,12 @@ def call(method, path, params=None, body=None, access=None, waits=None):
             return r.status_code, r.json()
         except ValueError:
             return r.status_code, {"errors": [{"message": r.text[:200]}]}
-    limit = r.headers.get("x-amzn-RateLimit-Limit") if r is not None else None
-    return 429, {"errors": [{"message": "Amazon stayed busy (429)" + (f", allowed {limit} a second" if limit else "")}]}
+    # 2026-12-29: Amazon's own words + request id, so a refusal can be looked up (no buyer data in this answer)
+    h = r.headers if r is not None else {}
+    extra = "; ".join(x for x in (f"allowed {h.get('x-amzn-RateLimit-Limit')} a second" if h.get("x-amzn-RateLimit-Limit") else "",
+                                  f"request id {h.get('x-amzn-RequestId')}" if h.get("x-amzn-RequestId") else "",
+                                  f"Amazon said: {r.text[:200]}" if r is not None and r.text else "") if x)
+    return 429, {"errors": [{"message": "Amazon stayed busy (429)" + (f" - {extra}" if extra else "")}]}
 
 
 def amazon_error(status, data):
@@ -635,18 +639,24 @@ def amazon_test():
             # 2026-12-29: first the login (keys), then ONE small order-list question; Amazon allows ~1 a minute and the
             # 2-minute check uses the same allowance, so "busy" here does not mean something is wrong
             token()
+            # a different Amazon question with its own allowance: shows the app is allowed in for this seller
+            ps, pd = call("GET", "/sellers/v1/marketplaceParticipations", waits=[])
+            seller = ("works: " + ", ".join(sorted({(m.get("marketplace") or {}).get("countryCode") or "?"
+                                                    for m in pd.get("payload") or []}))) if ps == 200 else amazon_error(ps, pd)
             status, data = call("GET", "/orders/v0/orders", {"MarketplaceIds": MARKETPLACE, "MaxResultsPerPage": 5,
                                 "CreatedAfter": (datetime.now(timezone.utc) - timedelta(days=3)).strftime(
                                     "%Y-%m-%dT%H:%M:%SZ")}, waits=[])
             if status == 429:
-                return jsonify({"ok": True, "amazon_login": "works (keys are right)",
+                return jsonify({"ok": True, "amazon_login": "works (keys are right)", "seller_account": seller,
+                                "order_list_answer": amazon_error(status, data),
                                 "order_list": "Amazon busy right now (it allows about one order list a minute and the "
                                               "2-minute check shares it) - open this link again in 1-2 minutes, or "
                                               "see /amazon-in/status"})
             if status != 200:
                 return jsonify({"ok": False, "amazon_login": "works (keys are right)", "error": amazon_error(status, data)})
             orders = (data.get("payload") or {}).get("Orders") or []
-            return jsonify({"ok": True, "amazon_login": "works (keys are right)", "order_list": "works",
+            return jsonify({"ok": True, "amazon_login": "works (keys are right)", "seller_account": seller,
+                            "order_list": "works",
                             "newest_orders_last_3_days": [{"amazon_order": o.get("AmazonOrderId"),
                                                            "status": o.get("OrderStatus"), "date": o.get("PurchaseDate")}
                                                           for o in orders]})
