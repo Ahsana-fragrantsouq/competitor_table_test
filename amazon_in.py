@@ -81,6 +81,7 @@ ENDPOINT = "https://sellingpartnerapi-eu.amazon.com"
 CHECK_SECONDS = 120                      # ask Amazon every 2 minutes
 OVERLAP_MINUTES = 10                     # each check looks back a little further (Amazon can show a change late)
 FIRST_DAYS = 30                          # first check: at most this far back
+SLICE_DAYS = 1                           # 2026-12-29: one day per Amazon question, progress kept after each day
 KEEP_RESULTS = 40                        # last results shown on /amazon-in/status
 TIMEOUT = 30
 TEST_SITE = os.environ.get("TEST_SITE", "off").lower() in ("on", "1", "true", "yes")
@@ -136,6 +137,7 @@ def call(method, path, params=None, body=None, access=None, waits=None):
     """One Amazon call. Waits and tries again when Amazon says 'too many' (429). Returns (status, json).
     waits = seconds to wait after each 429 (default BUSY_WAITS; the test link uses a short list to answer quickly)."""
     waits = BUSY_WAITS if waits is None else waits
+    r = None
     for attempt in range(len(waits) + 2):
         r = requests.request(method, ENDPOINT + path, params=params, json=body, timeout=TIMEOUT,
                              headers={"x-amz-access-token": access or token(), "content-type": "application/json",
@@ -152,15 +154,16 @@ def call(method, path, params=None, body=None, access=None, waits=None):
             return r.status_code, r.json()
         except ValueError:
             return r.status_code, {"errors": [{"message": r.text[:200]}]}
-    return 429, {"errors": [{"message": "Amazon stayed busy (429)"}]}
+    limit = r.headers.get("x-amzn-RateLimit-Limit") if r is not None else None
+    return 429, {"errors": [{"message": "Amazon stayed busy (429)" + (f", allowed {limit} a second" if limit else "")}]}
 
 
 def amazon_error(status, data):
     return f"Amazon {status}: " + "; ".join(str(e.get("message") or e) for e in (data.get("errors") or [])[:3])[:300]
 
 
-def changed_orders(since):
-    """Every Amazon.ae order created or changed after `since` (UTC datetime), all pages."""
+def changed_orders(since, until=None):
+    """Every Amazon.ae order created or changed after `since` (and before `until`, UTC datetimes), all pages."""
     out, nxt = [], None
     while True:
         params = {"MarketplaceIds": MARKETPLACE, "MaxResultsPerPage": 100}
@@ -168,6 +171,8 @@ def changed_orders(since):
             params["NextToken"] = nxt
         else:
             params["LastUpdatedAfter"] = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if until:
+                params["LastUpdatedBefore"] = until.strftime("%Y-%m-%dT%H:%M:%SZ")
         status, data = call("GET", "/orders/v0/orders", params)
         if status != 200:
             raise RuntimeError(amazon_error(status, data))
@@ -457,7 +462,9 @@ def apply_order(conn, o, save=True):
 
 
 def check(conn, force=False):
-    """Every CHECK_SECONDS: Amazon orders created / changed since the last check -> saved."""
+    """Every CHECK_SECONDS: Amazon orders created / changed since the last check -> saved.
+    2026-12-29 (test: Amazon kept saying busy): the catch-up goes ONE DAY at a time and keeps how far it got
+    (last_check = checked up to), so a busy Amazon only slows it down; it never starts again from the beginning."""
     cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
     state = _state(cur)
     now = datetime.now(timezone.utc)
@@ -467,7 +474,11 @@ def check(conn, force=False):
         return None
     since = (datetime.fromisoformat(last) - timedelta(minutes=OVERLAP_MINUTES)) if last else first_since(cur)
     conn.rollback()
-    orders = changed_orders(since)
+    latest = now - timedelta(minutes=3)                                # Amazon: "before" must be 2+ minutes ago
+    until = min(latest, since + timedelta(days=SLICE_DAYS))
+    if until <= since:
+        return 0
+    orders = changed_orders(since, until)
     seen = {k: v for k, v in (state.get("seen") or {}).items() if v >= since.isoformat()}  # forget older than the window
     results = []
     for o in sorted(orders, key=lambda x: x.get("PurchaseDate") or ""):
@@ -483,8 +494,10 @@ def check(conn, force=False):
             + (f" as order {r['order_number']}" if r.get("order_number") else ""))
         results.append(r)
         time.sleep(2)                                                  # Amazon: about one order read per 2 s
-    fields = {"last_check": now.isoformat(timespec="seconds"), "seen": seen,
+    fields = {"last_check": until.isoformat(timespec="seconds"), "seen": seen, "last_error": None,
               "last_check_report": {"changed_since": since.isoformat(timespec="seconds"),
+                                    "changed_before": until.isoformat(timespec="seconds"),
+                                    "catching_up": until < latest, "checked_at": now.isoformat(timespec="seconds"),
                                     "orders_changed_at_amazon": len(orders), "orders_read": len(results)}}
     if not last:
         fields["first_check"] = now.isoformat(timespec="seconds")
