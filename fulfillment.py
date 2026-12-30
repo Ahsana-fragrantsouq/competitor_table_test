@@ -10,6 +10,9 @@ products + how many of each, tracking number(s), shipping carrier. Everything se
 Partly shipped, and the button stays for the rest. Tracking number and carrier may be empty (same as Shopify).
 Carrier "Other": type a name; it is kept and is in the list the next time (app_settings 'shipping_carriers').
 
+User (2026-12-30): "in the fulfillment when someone entered tracking number automatically select shipping carrier": the
+form picks the carrier from how the number looks (carrier_rules); a carrier chosen by hand is never changed.
+
 User (2026-12-29): "add a button to to undo a fulfillment or correct a wrong tracking number and Edit tracking": every
 shipment on the card has "Edit tracking" (carrier + tracking numbers) and "Cancel fulfillment" (its products are to be sent
 again; the shipment stays on the card as cancelled). Both are done in Shopify too, only for shipments made on this page.
@@ -28,7 +31,7 @@ shopify_in.py and amazon_in.py).
 Who: permission crm.edit.
 
 Where things are:
-  SECTION 1  carriers     -> carriers(), keep_carrier()
+  SECTION 1  carriers     -> carriers(), keep_carrier(), carrier_rules() (tracking number -> carrier)
   SECTION 2  shipments    -> remaining() (what is still to send), keep_status()
   SECTION 3  Shopify      -> send_to_shopify()
   SECTION 3b save         -> POST /orders/fulfill, /orders/edit-tracking, /orders/cancel-fulfillment
@@ -36,6 +39,8 @@ Where things are:
 """
 
 import json
+import re
+from collections import Counter
 from datetime import datetime, timezone
 
 from flask import Blueprint, g
@@ -90,6 +95,41 @@ def keep_carrier(cur, name):
                 (CARRIERS_KEY, json.dumps(saved + [name]), g.get("user")))
     audit.write(cur, "app_settings", CARRIERS_KEY, {"value": ", ".join(saved)}, {"value": ", ".join(saved + [name])})
     return name
+
+
+# How a tracking number looks -> its carrier. "Look" = every digit written as 9: DXB1234567 -> DXB9999999.
+# The carriers publish no exact rule: Aramex numbers are normally 9-12 (or 20) digits, Professional = 3 letters of the
+# station + 4-9 digits. What is really used here is learned from the saved shipments (carrier_rules).
+LOOKS = [("Professional", "^[A-Z]{3}9{4,9}$"), ("Aramex", "^(9{9,12}|9{20})$")]
+
+
+def look(number):
+    return re.sub(r"[0-9]", "9", re.sub(r"[\s-]", "", number.upper()))
+
+
+def usual_carrier(lk):
+    return next((c for c, rx in LOOKS if re.match(rx, lk)), None)
+
+
+def carrier_rules(cur):
+    """{"looks": LOOKS, "learned": {look: carrier}} for the form. Learned = the carrier used most for numbers that look
+    the same (cancelled shipments not counted). The usual carrier counts as one more, so one wrong choice changes nothing."""
+    cur.execute("""SELECT s->>'carrier' AS carrier, s->'tracking' AS tracking
+                     FROM sales.orders o CROSS JOIN LATERAL jsonb_array_elements(o.raw->'shipments') s
+                    WHERE o.raw ? 'shipments' AND s->>'carrier' IS NOT NULL AND s->'cancelled' IS NULL
+                    ORDER BY s->>'at' DESC LIMIT 2000""")
+    used = {}
+    for r in cur.fetchall():
+        for lk in {look(t) for t in r["tracking"] or []}:
+            used.setdefault(lk, Counter())[r["carrier"]] += 1
+    learned = {}
+    for lk, n in used.items():
+        usual = usual_carrier(lk)
+        if usual:
+            n[usual] += 1
+        most = max(n.values())
+        learned[lk] = usual if usual and n[usual] == most else next(c for c in n if n[c] == most)    # equal: the newest
+    return {"looks": LOOKS, "learned": learned}
 
 
 # ============================================================ SECTION 2: shipments
@@ -470,7 +510,7 @@ FORM_CSS = """
  .ship button.plain{background:none;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:0 14px;
       min-height:42px;font-size:15px;cursor:pointer}
  .ship button.more{margin-top:8px;min-height:36px;font-size:14px}
- .ship .end{display:flex;justify-content:flex-end;gap:8px;margin-top:14px} .ship .said{margin-top:8px;text-align:right}
+ .ship .end{display:flex;justify-content:flex-end;gap:8px;margin-top:14px} .ship .said{margin-top:8px;text-align:right} .ship .said.auto{text-align:left;margin-top:6px}
  .sent{list-style:none;margin:12px 0 0;padding:0;font-size:14px;color:var(--muted)} .sent li{margin-top:8px;overflow-wrap:anywhere}
  .sent .gone{text-decoration:line-through} .sent .acts{margin-top:6px} .sent .ship{margin-top:8px}
  .act{background:none;border:1px solid var(--line);border-radius:8px;color:var(--gold);font-size:14px;min-height:36px;
@@ -485,7 +525,8 @@ FORM_HTML = """
       <button type="button" class="plain more">+ Tracking number</button></div>
     <div><label class="lab">Shipping carrier<select name="carrier"><option value=""></option>
         {% for c in carriers %}<option{{ ' selected' if c == chosen }}>{{ c }}</option>{% endfor %}<option value="" data-other="1">Other</option></select></label>
-      <label class="lab other" style="margin-top:10px" hidden>Name of the carrier<input name="other" maxlength="60"></label></div>
+      <label class="lab other" style="margin-top:10px" hidden>Name of the carrier<input name="other" maxlength="60"></label>
+      <div class="said auto" hidden>Chosen from the tracking number - please check</div></div>
   </div>{% endmacro %}
 {% if o.shipments %}<ul class="sent">
   {% for s in o.shipments %}<li><span{% if s.cancelled %} class="gone"{% endif %}>Shipment {{ loop.index }} ({{ s.day }}): {{ [s.carrier, s.tracking|join(', ')]|select|join(' ') or 'no carrier or tracking number' }}
@@ -511,13 +552,30 @@ FORM_HTML = """
 """
 
 FORM_JS = """
+  var CARRIER_RULES = {{ carrier_rules|tojson }};
   document.querySelectorAll("form.ship").forEach(function (f) {         // Mark as fulfilled (fulfillment.py, 2026-12-29)
-    var open = f.previousElementSibling, said = f.querySelector(".said"), go = f.querySelector(".go"),
+    var open = f.previousElementSibling, said = f.querySelector(".said[role]"), go = f.querySelector(".go"),
         other = f.querySelector(".other"), first = f.querySelector("[name=tracking]");
     function isOther() { return !!f.carrier.options[f.carrier.selectedIndex].dataset.other; }
     function show(on) { f.hidden = !on; open.hidden = on; open.setAttribute("aria-expanded", on); (on ? first : open).focus(); }
     open.onclick = function () { show(true); };
     f.querySelector(".cancel").onclick = function () { show(false); };
+    // the carrier is picked from the tracking number until somebody chooses one by hand (2026-12-30)
+    var auto = f.querySelector(".auto"), byHand = f.carrier.selectedIndex > 0;
+    function carrierOf(number) {
+      var look = number.toUpperCase().replace(/[\\s-]/g, "").replace(/[0-9]/g, "9");
+      if (Object.prototype.hasOwnProperty.call(CARRIER_RULES.learned, look)) return CARRIER_RULES.learned[look];
+      var hit = CARRIER_RULES.looks.filter(function (l) { return new RegExp(l[1]).test(look); })[0];
+      return hit ? hit[0] : "";
+    }
+    f.addEventListener("input", function (e) {
+      if (e.target.name !== "tracking" || byHand) return;
+      var name = Array.from(f.querySelectorAll("[name=tracking]")).map(function (t) { return carrierOf(t.value); })
+                      .filter(Boolean)[0] || "";
+      var n = Array.from(f.carrier.options).findIndex(function (o) { return !o.dataset.other && o.value === name; });
+      f.carrier.selectedIndex = Math.max(n, 0); auto.hidden = n < 1;
+    });
+    f.carrier.addEventListener("change", function () { byHand = f.carrier.selectedIndex > 0; auto.hidden = true; });
     f.carrier.onchange = function () { other.hidden = !isOther(); f.other.required = isOther(); if (isOther()) f.other.focus(); };
     f.querySelectorAll("[data-line]").forEach(function (c) {
       c.onchange = function () { c.closest(".it").querySelector(".qty").disabled = !c.checked; };

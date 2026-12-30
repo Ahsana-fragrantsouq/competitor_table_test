@@ -332,7 +332,7 @@ def orders_page():
         page = max(1, int(request.args.get("page", "1")))
     except ValueError:
         page = 1
-    rows, total, channels, carriers = [], 0, [], []
+    rows, total, channels, carriers, rules = [], 0, [], [], {}
     conn = _hooks["connect"]()
     try:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
@@ -343,7 +343,7 @@ def orders_page():
                            WHERE EXISTS (SELECT 1 FROM sales.orders o WHERE o.channel_code = c.code) ORDER BY name""")
             channels = [(r["code"], r["name"]) for r in cur.fetchall()]
             rows, total, page = find_orders(cur, page=page, **f)
-            carriers = fulfillment.carriers(cur)
+            carriers, rules = fulfillment.carriers(cur), fulfillment.carrier_rules(cur)
     finally:
         conn.close()
 
@@ -352,7 +352,7 @@ def orders_page():
     log(f"[ORDERS] page shown to {g.get('user')}: {total} orders, page {page}" + ("" if ready else " (not copied yet)"))
     return render_template_string(
         ORDERS_HTML, nav_html=competitors_page.render_nav("crm", "crm-orders", counts), nav_css=competitors_page.NAV_CSS,
-        crm_css=CRM_CSS + fulfillment.FORM_CSS, carriers=carriers,
+        crm_css=CRM_CSS + fulfillment.FORM_CSS, carriers=carriers, carrier_rules=rules,
         ready=ready, rows=rows, total=total, page=page, pages=max(1, -(-total // PER_PAGE)), link=link, can=can,
         channels=channels, payments=[(k, v[0]) for k, v in PAYMENT.items()],
         shippings=[(k, v[0]) for k, v in SHIPPING.items()], **f)
