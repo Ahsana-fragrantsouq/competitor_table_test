@@ -33,7 +33,9 @@ from flask import Blueprint, g, jsonify, render_template_string, request
 
 import fulfillment
 import order_cancel
+import order_notify
 import order_settings
+import shopify_create
 from auth import can
 
 orders_bp = Blueprint("orders", __name__)
@@ -330,7 +332,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
         .then(function () { b.disabled = false; });
     });
   });
-""" + fulfillment.FORM_JS + order_cancel.BUTTON_JS + """
+""" + fulfillment.FORM_JS + order_cancel.BUTTON_JS + order_notify.NOTIFY_JS + """
 </script>
 {% endif %}
 </div></body></html>"""
@@ -364,7 +366,7 @@ def orders_page():
     log(f"[ORDERS] page shown to {g.get('user')}: {total} orders, page {page}" + ("" if ready else " (not copied yet)"))
     return render_template_string(
         ORDERS_HTML, nav_html=competitors_page.render_nav("crm", "crm-orders", counts), nav_css=competitors_page.NAV_CSS,
-        crm_css=CRM_CSS + fulfillment.FORM_CSS, carriers=carriers,
+        crm_css=CRM_CSS + fulfillment.FORM_CSS, carriers=carriers, test_site=shopify_create.TEST_SITE,
         ready=ready, rows=rows, total=total, page=page, pages=max(1, -(-total // PER_PAGE)), link=link, can=can,
         channels=channels, payments=[(k, v[0]) for k, v in PAYMENT.items()],
         shippings=[(k, v[0]) for k, v in SHIPPING.items()], **f)

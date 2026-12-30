@@ -62,7 +62,7 @@ PERMISSION_HELP = {
     "bundles.delete": "Delete (bundle card)",
     "crm.view": "CRM: Orders, Customers and WhatsApp messages pages",
     "crm.create": "Create new order, Create new customer",
-    "crm.edit": "Type a payment reference, Mark as fulfilled, Edit tracking, Cancel fulfillment, Cancel order (Orders), "
+    "crm.edit": "Type a payment reference, Mark as fulfilled, Edit tracking, Cancel fulfillment, Notify customer, Cancel order (Orders), "
                 "Settings -> Orders (shipping carriers)",
     "crm.delete": "Remove order, Remove customer",
     "crm.campaigns": "(CRM pages are not built yet)",

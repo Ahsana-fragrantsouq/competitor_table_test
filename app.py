@@ -334,6 +334,8 @@ import order_cancel                                  # Orders -> Cancel order (o
 app.register_blueprint(order_cancel.order_cancel_bp)
 import order_settings                                # Settings -> Orders: shipping carriers (order_settings.py, 2026-12-30)
 app.register_blueprint(order_settings.order_settings_bp)
+import order_notify                                  # Orders -> Notify customer: Shopify + WhatsApp (order_notify.py, 2026-12-30)
+app.register_blueprint(order_notify.order_notify_bp)
 import customers                                     # CRM -> Customers page /customers (customers.py, 2026-12-15)
 app.register_blueprint(customers.customers_bp)
 import whatsapp                                      # CRM -> WhatsApp messages page /whatsapp (whatsapp.py, 2026-12-17)
