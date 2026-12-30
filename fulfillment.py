@@ -430,6 +430,8 @@ def order_fulfill():
 
 # ============================================================ SECTION 4: the form in the order card (orders.py)
 FORM_CSS = """
+ .copy{background:none;border:1px solid var(--line);border-radius:6px;color:var(--gold);font-size:12px;min-height:26px;
+      padding:0 8px;margin-left:4px;cursor:pointer} .copy:hover{border-color:var(--gold)}
  .shipbtn,.ship button.go{background:#f2d675;color:#1c1b19;border:0;border-radius:10px;padding:0 18px;min-height:42px;
       font-size:15px;font-weight:600;cursor:pointer} .shipbtn{margin-top:14px}
  .ship{margin-top:14px;border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--bg)}
@@ -453,8 +455,9 @@ FORM_CSS = """
       padding:0 12px;margin-right:6px;cursor:pointer} .act.undo{color:var(--red)}
 """
 
-# tracking numbers, clickable when the carrier has a tracking link; at the top of the Orders page
-TRACK_MACRO = """{% macro track_links(track) %}{% for t, url in track %}{% if url %}<a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ t }}</a>{% else %}{{ t }}{% endif %}{{ '' if loop.last else ', ' }}{% endfor %}{% endmacro %}"""
+# tracking numbers, clickable when the carrier has a tracking link; at the top of the Orders page. Copy button: user
+# (2026-12-30): "add copy button near tracking number" (a carrier's page may not take the number from the link)
+TRACK_MACRO = """{% macro track_links(track, copy=true) %}{% for t, url in track %}{% if url %}<a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ t }}</a>{% else %}{{ t }}{% endif %}{% if copy %} <button type="button" class="copy" data-copy="{{ t }}" aria-label="Copy tracking number {{ t }}">Copy</button>{% endif %}{{ '' if loop.last else ', ' }}{% endfor %}{% endmacro %}"""
 
 # o = the order (o.lines each with .left = pieces still to send), carriers = names for the list
 FORM_HTML = """
@@ -467,7 +470,7 @@ FORM_HTML = """
         {% if chosen and chosen not in carriers %}<option selected>{{ chosen }}</option>{% endif %}</select></label></div>
   </div>{% endmacro %}
 {% if o.shipments %}<ul class="sent">
-  {% for s in o.shipments %}<li><span{% if s.cancelled %} class="gone"{% endif %}>Shipment {{ loop.index }} ({{ s.day }}): {{ s.carrier or '' }}{% if s.tracking %} {{ track_links(s.track) }}{% elif not s.carrier %}no carrier or tracking number{% endif %}
+  {% for s in o.shipments %}<li><span{% if s.cancelled %} class="gone"{% endif %}>Shipment {{ loop.index }} ({{ s.day }}): {{ s.carrier or '' }}{% if s.tracking %} {{ track_links(s.track, not s.cancelled) }}{% elif not s.carrier %}no carrier or tracking number{% endif %}
     {%- for i in s['items'] %}{{ ' - ' if loop.first else ', ' }}{{ i.qty }} x {{ i.sku or i.title }}{% endfor %}</span>{% if s.cancelled %} - Cancelled{% endif %}{% if s.shopify %} - Shopify: {{ s.shopify }}{% endif %}
     {% if can('crm.edit') and not s.cancelled and o.fulfillment_status != 'cancelled' %}<div class="acts">
       {% if o.fulfillment_status in ('fulfilled', 'partial') %}<button type="button" class="act undo" data-id="{{ o.id }}" data-n="{{ loop.index0 }}" data-at="{{ s.at }}">Cancel fulfillment</button>{% endif %}
@@ -490,6 +493,14 @@ FORM_HTML = """
 """
 
 FORM_JS = """
+  document.querySelectorAll(".copy").forEach(function (b) {             // Copy the tracking number (2026-12-30)
+    function say(t) { b.textContent = t; setTimeout(function () { b.textContent = "Copy"; }, 1500); }
+    b.onclick = function () {
+      if (!navigator.clipboard) { prompt("Copy the tracking number:", b.dataset.copy); return; }
+      navigator.clipboard.writeText(b.dataset.copy).then(function () { say("Copied"); },
+        function () { prompt("Copy the tracking number:", b.dataset.copy); });
+    };
+  });
   document.querySelectorAll("form.ship").forEach(function (f) {         // Mark as fulfilled (fulfillment.py, 2026-12-29)
     var open = f.previousElementSibling, said = f.querySelector(".said"), go = f.querySelector(".go"),
         first = f.querySelector("[name=tracking]");
