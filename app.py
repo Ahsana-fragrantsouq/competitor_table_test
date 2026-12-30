@@ -353,6 +353,10 @@ _auth_module.OPEN_PATHS.add(shopify_products_in.WEBHOOK_PATH)   # Shopify cannot
 # doing .first do in test"): Amazon.ae orders come into the Orders page by themselves (amazon_in.py; read only on Amazon)
 import amazon_in
 app.register_blueprint(amazon_in.amazon_in_bp)
+# TEST SITE (2026-12-30, user: "when new order place in dev store its not updating in test site"): the dev store's orders
+# come into the Orders page every 30 seconds (shopify_orders_in.py; read only on Shopify, never on the live site)
+import shopify_orders_in
+app.register_blueprint(shopify_orders_in.shopify_orders_in_bp)
 if price_check_bp is not None:
     app.register_blueprint(price_check_bp)
     print("[PC] Daily price check routes registered: /price-check/run, /price-check/status", flush=True)
@@ -3746,6 +3750,7 @@ crm_new.init(connect=pg_conn)                                  # CRM -> Create n
 shopify_in.init(connect=pg_conn)                               # Website orders / customers straight from Shopify (shopify_in.py)
 shopify_products_in.init(connect=pg_conn)                      # Product changes in Shopify -> Item Master (shopify_products_in.py)
 amazon_in.init(connect=pg_conn)                                # Amazon.ae orders every 2 minutes (amazon_in.py)
+shopify_orders_in.init()                                       # Dev store orders every 30 seconds, test site only (shopify_orders_in.py)
 extractor.init(connect=pg_conn)                                # Perfume photo extractor (extractor.py)
 brand_refresh.init(run_lock=run_lock, load_fi=ct_load_fi,       # Brands page -> Refresh (brand_refresh.py)
                    load_item_master=item_master.load_all if AIRTABLE_ON else (lambda *a, **k: {"skipped": "Airtable is switched off"}),
