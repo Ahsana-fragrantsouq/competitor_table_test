@@ -33,6 +33,7 @@ from flask import Blueprint, g, jsonify, render_template_string, request
 
 import fulfillment
 import order_cancel
+import order_settings
 from auth import can
 
 orders_bp = Blueprint("orders", __name__)
@@ -143,6 +144,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
                        WHERE order_id = ANY(%s) ORDER BY id""", ([r["id"] for r in rows],))
         for ln in cur.fetchall():
             lines.setdefault(ln["order_id"], []).append(ln)
+    known = order_settings.carriers(cur)                     # tracking links (Settings -> Orders, 2026-12-30)
     for r in rows:
         r["lines"] = lines.get(r["id"], [])
         for ln, left in zip(r["lines"], fulfillment.remaining(r["lines"], r["shipments"])):
@@ -150,6 +152,10 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
         for s in r["shipments"] or []:
             s["day"] = datetime.strptime(s["at"][:19], "%Y-%m-%dT%H:%M:%S") + timedelta(hours=4)      # UTC -> Dubai
             s["day"] = s["day"].strftime("%d %b %Y")
+            s["track"] = [(t, order_settings.track_url(known, s["carrier"], t)) for t in s["tracking"] or []]
+        urls = dict(x for s in fulfillment.active(r["shipments"]) for x in s["track"])     # each shipment has its own carrier
+        r["track"] = [(t, urls[t] if t in urls else order_settings.track_url(known, r["courier"], t))
+                      for t in (r["tracking_number"] or "").split(", ") if t]
         names = r["airtable_products"]                       # old orders: a product on the order itself, no lines
         r["airtable_products"] = [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
         r["pieces"] = sum(ln["qty"] for ln in r["lines"])
@@ -226,6 +232,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
 <div class="topbar"><h1>Orders</h1>
   {% if g.user %}<span class="who">Logged in as <b>{{ g.user }}</b> · <a href="/logout">Log out</a></span>{% endif %}</div>
 {{ nav_html|safe }}
+""" + fulfillment.TRACK_MACRO + """
 {% macro filter(name, label, all, options, chosen) %}
   <select name="{{ name }}" aria-label="{{ label }}" onchange="this.form.submit()"><option value="">{{ all }}</option>
   {% for k, v in options %}<option value="{{ k }}"{{ ' selected' if k == chosen }}>{{ v }}</option>{% endfor %}</select>
@@ -264,7 +271,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
     <div><dt>Channel order ID</dt><dd>{{ o.external_order_id or '-' }}</dd></div>
     <div><dt>Shopify order no</dt><dd>{{ o.shopify_order_no or '-' }}</dd></div>
     <div><dt>Shipping carrier</dt><dd>{{ o.courier or '-' }}</dd></div>
-    <div><dt>Tracking number</dt><dd>{{ o.tracking_number or '-' }}</dd></div>
+    <div><dt>Tracking number</dt><dd>{% if o.track %}{{ track_links(o.track) }}{% else %}-{% endif %}</dd></div>
     <div><dt>Payment reference</dt><dd>
       {% if can('crm.edit') %}<form class="ref" data-id="{{ o.id }}"><input name="reference" maxlength="200" autocomplete="off"
         aria-label="Payment reference of order {{ o.order_number or o.id }}" value="{{ o.payment_reference or '' }}"><button type="submit">Save</button></form>
@@ -348,7 +355,7 @@ def orders_page():
                            WHERE EXISTS (SELECT 1 FROM sales.orders o WHERE o.channel_code = c.code) ORDER BY name""")
             channels = [(r["code"], r["name"]) for r in cur.fetchall()]
             rows, total, page = find_orders(cur, page=page, **f)
-            carriers = fulfillment.carriers(cur)
+            carriers = [c["name"] for c in order_settings.carriers(cur)]
     finally:
         conn.close()
 

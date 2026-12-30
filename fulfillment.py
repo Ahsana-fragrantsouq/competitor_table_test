@@ -8,7 +8,9 @@ first do in test".
 An order that is New or Partly shipped gets the button "Mark as fulfilled". It opens the same form as in Shopify: tick the
 products + how many of each, tracking number(s), shipping carrier. Everything sent -> the order is Shipped; only a part ->
 Partly shipped, and the button stays for the rest. Tracking number and carrier may be empty (same as Shopify).
-Carrier "Other": type a name; it is kept and is in the list the next time (app_settings 'shipping_carriers').
+Shipping carriers: the list of Settings -> Orders (order_settings.py). User (2026-12-30): "in settings add "Orders " option
+. in that option to create shipping carriers with options carrier name and tracking link.and remove others from shipping
+carrier in order". Before that "Other" had a box to type a name.
 
 User (2026-12-29): "add a button to to undo a fulfillment or correct a wrong tracking number and Edit tracking": every
 shipment on the card has "Edit tracking" (carrier + tracking numbers) and "Cancel fulfillment" (its products are to be sent
@@ -28,7 +30,7 @@ shopify_in.py and amazon_in.py).
 Who: permission crm.edit.
 
 Where things are:
-  SECTION 1  carriers     -> carriers(), keep_carrier()
+  SECTION 1  carriers     -> carrier_urls() (tracking links; the list itself is in order_settings.py)
   SECTION 2  shipments    -> remaining() (what is still to send), keep_status()
   SECTION 3  Shopify      -> send_to_shopify()
   SECTION 3b save         -> POST /orders/fulfill, /orders/edit-tracking, /orders/cancel-fulfillment
@@ -42,10 +44,9 @@ from flask import Blueprint, g
 
 import audit
 import shopify_create
+from order_settings import carriers, find, track_url
 
 fulfillment_bp = Blueprint("fulfillment", __name__)
-CARRIERS = ["Aramex", "Professional"]          # always in the list; the ones typed under "Other" come after them
-CARRIERS_KEY = "shipping_carriers"             # app_settings: JSON list of the carriers typed under "Other"
 OPEN = ("unfulfilled", "partial")              # only these orders can be marked as fulfilled
 
 
@@ -55,41 +56,10 @@ def log(*a):
 
 
 # ============================================================ SECTION 1: carriers
-def _saved_carriers(cur):
-    cur.execute("SELECT value FROM app_settings WHERE key = %s", (CARRIERS_KEY,))
-    r = cur.fetchone()
-    try:
-        names = json.loads(r["value"]) if r and r["value"] else []
-    except ValueError:
-        names = []
-    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
-
-
-def carriers(cur):
-    """The names in the Shipping carrier list ("Other" is added by the page)."""
-    return CARRIERS + _saved_carriers(cur)
-
-
-def known_carrier(cur, name):
-    return next((n for n in carriers(cur) if n.lower() == name.lower()), None)
-
-
-def keep_carrier(cur, name):
-    """The carrier as it is written in the list (aramex -> Aramex); a new name is added to the list."""
-    known = known_carrier(cur, name)
-    if known:
-        return known
-    cur.execute("SELECT pg_advisory_xact_lock(hashtext('shipping carriers'))")      # two new names at once: both kept
-    known = known_carrier(cur, name)
-    if known:
-        return known
-    saved = _saved_carriers(cur)
-    cur.execute("""INSERT INTO app_settings (key, value, updated_by) VALUES (%s, %s, %s)
-                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by,
-                                                   updated_at = NOW()""",
-                (CARRIERS_KEY, json.dumps(saved + [name]), g.get("user")))
-    audit.write(cur, "app_settings", CARRIERS_KEY, {"value": ", ".join(saved)}, {"value": ", ".join(saved + [name])})
-    return name
+def carrier_urls(known, carrier, numbers):
+    """One tracking page per number (Shopify needs both lists in the same order), [] when the carrier has no link."""
+    urls = [track_url(known, carrier, n) for n in numbers]
+    return urls if all(urls) else []
 
 
 # ============================================================ SECTION 2: shipments
@@ -198,7 +168,7 @@ def _made_before(o, send, known_ids):
     return ids if total == {k: n for k, n in send.items() if n} else []
 
 
-def send_to_shopify(channel, ext, lines, left, want, numbers, carrier, known_ids=()):
+def send_to_shopify(channel, ext, lines, left, want, numbers, carrier, known_ids=(), urls=()):
     """Marks the same pieces as fulfilled in Shopify. Returns (words shown on the card - None = not a Shopify order -,
     Shopify's fulfillment ids, needed for Edit tracking / Cancel fulfillment).
     It sends only what Shopify still has more to send than we have after this shipment, so a second try (the answer got
@@ -258,7 +228,7 @@ def send_to_shopify(channel, ext, lines, left, want, numbers, carrier, known_ids
     if any(send.values()):
         raise Wrong(f"Order {o['name']} cannot be fulfilled in Shopify now (on hold, or handled by another service). "
                     "Nothing was saved.")
-    tracking = {k: v for k, v in (("company", carrier), ("numbers", numbers)) if v}
+    tracking = {k: v for k, v in (("company", carrier), ("numbers", numbers), ("urls", urls)) if v}
     for job in jobs:                                               # one call per Shopify location
         f = {"lineItemsByFulfillmentOrder": [job], "notifyCustomer": False}
         if tracking:
@@ -268,7 +238,7 @@ def send_to_shopify(channel, ext, lines, left, want, numbers, carrier, known_ids
     return (f"updated ({o['name']})" if jobs else f"was already fulfilled ({o['name']})"), ids if linked else []
 
 
-def change_in_shopify(s, numbers=None, carrier=None, cancel=False):
+def change_in_shopify(s, numbers=None, carrier=None, cancel=False, urls=()):
     """Edit tracking / Cancel fulfillment of one shipment in Shopify. Returns the words for the card."""
     from crm_new import Wrong
     note, ids = s.get("shopify"), s.get("shopify_ids") or []
@@ -289,6 +259,8 @@ def change_in_shopify(s, numbers=None, carrier=None, cancel=False):
     t = {"numbers": numbers}
     if carrier:
         t["company"] = carrier
+    if urls or s.get("linked"):                    # an empty list takes the link of the carrier before away
+        t["urls"] = list(urls)
     for i in alive:
         _change(RETRACK, "fulfillmentTrackingInfoUpdate", {"id": i, "t": t})
     return note if (note or "").startswith("updated") else "updated"
@@ -308,8 +280,9 @@ def read_order(cur, b):
     return o, cur.fetchall()
 
 
-def read_tracking(cur, b):
-    """(tracking numbers, carrier) typed in the form."""
+def read_tracking(cur, b, before=None):
+    """(tracking numbers, carrier, tracking links) of the form. before = the shipment's carrier now: it may stay when it was
+    taken off the list in Settings -> Orders."""
     from crm_new import Wrong
     given = b.get("tracking")
     numbers = []
@@ -322,10 +295,13 @@ def read_tracking(cur, b):
     if len(numbers) > 20:
         raise Wrong("Too many tracking numbers (20 at most).")
     carrier = " ".join(str(b.get("carrier") or "").replace("\x00", "").split())
-    if len(carrier) > 60:
-        raise Wrong("The carrier name is too long (60 letters at most).")
-    carrier = (known_carrier(cur, carrier) or carrier) if carrier else None
-    return numbers, carrier
+    known = carriers(cur)
+    if carrier and carrier != before:
+        row = find(known, carrier)
+        if not row:
+            raise Wrong("This shipping carrier is not in the list. Add it in Settings, Orders, then refresh this page.")
+        carrier = row["name"]
+    return numbers, carrier or None, carrier_urls(known, carrier, numbers)
 
 
 def store(cur, o, shipments, new, history):
@@ -366,17 +342,16 @@ def fulfill(cur, b):
         want[lid] = qty
     if any(left.values()) and not want:
         raise Wrong("Please tick at least one product.")
-    numbers, carrier = read_tracking(cur, b)
+    numbers, carrier, urls = read_tracking(cur, b)
     known = [x for s in shipments for x in s.get("shopify_ids") or []]
-    shopify, ids = send_to_shopify(o["channel_code"], o["external_order_id"], lines, left, want, numbers, carrier, known)
-    if carrier:                                       # after Shopify's answer: a new name must not keep others waiting
-        carrier = keep_carrier(cur, carrier)
+    shopify, ids = send_to_shopify(o["channel_code"], o["external_order_id"], lines, left, want, numbers, carrier, known,
+                                   urls)
 
     now = datetime.now(timezone.utc)
     items = [{"sku": ln["sku"], "title": ln["title"], "qty": want[ln["id"]]} for ln in lines if ln["id"] in want]
     shipments = shipments + [{"at": now.isoformat(timespec="seconds"), "by": g.get("user"), "carrier": carrier,
                               "tracking": numbers, "items": items, "shopify": shopify,
-                              "shopify_ids": ids}]
+                              "shopify_ids": ids, "linked": bool(urls)}]
     done = sum(left.values()) == sum(want.values())
     new = {k: v or o[k] for k, v in carrier_and_tracking(shipments).items()}
     new.update(fulfillment_status="fulfilled" if done else "partial", fulfilled_at=now if done else o["fulfilled_at"])
@@ -402,12 +377,12 @@ def edit_tracking(cur, b):
     if o["fulfillment_status"] == "cancelled":
         raise Wrong("This order is cancelled.")
     shipments, s, name = pick_shipment(o, b)
-    numbers, carrier = read_tracking(cur, b)
-    if numbers == s["tracking"] and carrier == s["carrier"]:
+    numbers, carrier, urls = read_tracking(cur, b, s["carrier"])
+    if numbers == s["tracking"] and carrier == s["carrier"] and not (urls and s.get("shopify_ids")):
         return {"id": o["id"]}
     before = " ".join([s["carrier"] or ""] + s["tracking"]).strip() or None
-    s["shopify"] = change_in_shopify(s, numbers, carrier)
-    s["carrier"], s["tracking"] = keep_carrier(cur, carrier) if carrier else None, numbers
+    s["shopify"] = change_in_shopify(s, numbers, carrier, urls=urls)
+    s["carrier"], s["tracking"], s["linked"] = carrier, numbers, bool(urls)
     store(cur, o, shipments, carrier_and_tracking(shipments),
           ({"shipment": before and f"{name}: {before}"},
            {"shipment": f"{name}: " + (" ".join([s["carrier"] or ""] + numbers).strip() or "no carrier or tracking number"),
@@ -473,10 +448,13 @@ FORM_CSS = """
  .ship button.more{margin-top:8px;min-height:36px;font-size:14px}
  .ship .end{display:flex;justify-content:flex-end;gap:8px;margin-top:14px} .ship .said{margin-top:8px;text-align:right}
  .sent{list-style:none;margin:12px 0 0;padding:0;font-size:14px;color:var(--muted)} .sent li{margin-top:8px;overflow-wrap:anywhere}
- .sent .gone{text-decoration:line-through} .sent .acts{margin-top:6px} .sent .ship{margin-top:8px}
+ .sent a{color:var(--gold)} .sent .gone{text-decoration:line-through} .sent .acts{margin-top:6px} .sent .ship{margin-top:8px}
  .act{background:none;border:1px solid var(--line);border-radius:8px;color:var(--gold);font-size:14px;min-height:36px;
       padding:0 12px;margin-right:6px;cursor:pointer} .act.undo{color:var(--red)}
 """
+
+# tracking numbers, clickable when the carrier has a tracking link; at the top of the Orders page
+TRACK_MACRO = """{% macro track_links(track) %}{% for t, url in track %}{% if url %}<a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ t }}</a>{% else %}{{ t }}{% endif %}{{ '' if loop.last else ', ' }}{% endfor %}{% endmacro %}"""
 
 # o = the order (o.lines each with .left = pieces still to send), carriers = names for the list
 FORM_HTML = """
@@ -485,11 +463,11 @@ FORM_HTML = """
       {% for t in numbers[1:] %}<input name="tracking" maxlength="100" value="{{ t }}" aria-label="Another tracking number">{% endfor %}
       <button type="button" class="plain more">+ Tracking number</button></div>
     <div><label class="lab">Shipping carrier<select name="carrier"><option value=""></option>
-        {% for c in carriers %}<option{{ ' selected' if c == chosen }}>{{ c }}</option>{% endfor %}<option value="" data-other="1">Other</option></select></label>
-      <label class="lab other" style="margin-top:10px" hidden>Name of the carrier<input name="other" maxlength="60"></label></div>
+        {% for c in carriers %}<option{{ ' selected' if c == chosen }}>{{ c }}</option>{% endfor %}
+        {% if chosen and chosen not in carriers %}<option selected>{{ chosen }}</option>{% endif %}</select></label></div>
   </div>{% endmacro %}
 {% if o.shipments %}<ul class="sent">
-  {% for s in o.shipments %}<li><span{% if s.cancelled %} class="gone"{% endif %}>Shipment {{ loop.index }} ({{ s.day }}): {{ [s.carrier, s.tracking|join(', ')]|select|join(' ') or 'no carrier or tracking number' }}
+  {% for s in o.shipments %}<li><span{% if s.cancelled %} class="gone"{% endif %}>Shipment {{ loop.index }} ({{ s.day }}): {{ s.carrier or '' }}{% if s.tracking %} {{ track_links(s.track) }}{% elif not s.carrier %}no carrier or tracking number{% endif %}
     {%- for i in s['items'] %}{{ ' - ' if loop.first else ', ' }}{{ i.qty }} x {{ i.sku or i.title }}{% endfor %}</span>{% if s.cancelled %} - Cancelled{% endif %}{% if s.shopify %} - Shopify: {{ s.shopify }}{% endif %}
     {% if can('crm.edit') and not s.cancelled and o.fulfillment_status != 'cancelled' %}<div class="acts">
       {% if o.fulfillment_status in ('fulfilled', 'partial') %}<button type="button" class="act undo" data-id="{{ o.id }}" data-n="{{ loop.index0 }}" data-at="{{ s.at }}">Cancel fulfillment</button>{% endif %}
@@ -514,12 +492,10 @@ FORM_HTML = """
 FORM_JS = """
   document.querySelectorAll("form.ship").forEach(function (f) {         // Mark as fulfilled (fulfillment.py, 2026-12-29)
     var open = f.previousElementSibling, said = f.querySelector(".said"), go = f.querySelector(".go"),
-        other = f.querySelector(".other"), first = f.querySelector("[name=tracking]");
-    function isOther() { return !!f.carrier.options[f.carrier.selectedIndex].dataset.other; }
+        first = f.querySelector("[name=tracking]");
     function show(on) { f.hidden = !on; open.hidden = on; open.setAttribute("aria-expanded", on); (on ? first : open).focus(); }
     open.onclick = function () { show(true); };
     f.querySelector(".cancel").onclick = function () { show(false); };
-    f.carrier.onchange = function () { other.hidden = !isOther(); f.other.required = isOther(); if (isOther()) f.other.focus(); };
     f.querySelectorAll("[data-line]").forEach(function (c) {
       c.onchange = function () { c.closest(".it").querySelector(".qty").disabled = !c.checked; };
       c.onchange();                                                     // the browser may remember a tick after a refresh
@@ -535,11 +511,9 @@ FORM_JS = """
       f.querySelectorAll("[data-line]").forEach(function (c) {
         if (c.checked) items.push({line: c.dataset.line, qty: c.closest(".it").querySelector(".qty").value});
       });
-      var carrier = isOther() ? f.other.value.trim() : f.carrier.value;
-      if (isOther() && !carrier) { said.className = "said bad"; said.textContent = "Please type the name of the carrier."; return; }
       go.disabled = true; said.className = "said"; said.textContent = "Saving...";
       fetch(f.dataset.url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({
-            id: f.dataset.id, shipment: f.dataset.n, at: f.dataset.at, items: items, carrier: carrier,
+            id: f.dataset.id, shipment: f.dataset.n, at: f.dataset.at, items: items, carrier: f.carrier.value,
             tracking: Array.from(f.querySelectorAll("[name=tracking]")).map(function (t) { return t.value; })})})
         .then(function (r) { return r.json(); })
         .then(function (x) { if (!x.ok) throw new Error(x.error); location.reload(); })
