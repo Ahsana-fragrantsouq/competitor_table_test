@@ -330,6 +330,8 @@ import orders                                        # CRM -> Orders page /order
 app.register_blueprint(orders.orders_bp)
 import fulfillment                                   # Orders -> Mark as fulfilled (fulfillment.py, 2026-12-29)
 app.register_blueprint(fulfillment.fulfillment_bp)
+import order_cancel                                  # Orders -> Cancel order (order_cancel.py, 2026-12-30)
+app.register_blueprint(order_cancel.order_cancel_bp)
 import customers                                     # CRM -> Customers page /customers (customers.py, 2026-12-15)
 app.register_blueprint(customers.customers_bp)
 import whatsapp                                      # CRM -> WhatsApp messages page /whatsapp (whatsapp.py, 2026-12-17)

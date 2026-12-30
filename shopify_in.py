@@ -286,7 +286,7 @@ def save_order(cur, o):
             v["fulfillment_status"] = "delivered"
         # TEST SITE (2026-12-29): marked as fulfilled on our Orders page -> Shopify's "unfulfilled" does not undo it
         v["fulfillment_status"] = keep_status(old["fulfillment_status"], v["fulfillment_status"],
-                                              (old["raw"] or {}).get("shipments"))
+                                              (old["raw"] or {}).get("shipments"), (old["raw"] or {}).get("cancelled_here"))
         v["tracking_number"] = keep_tracking(old["tracking_number"], v["tracking_number"], (old["raw"] or {}).get("shipments"))
         cur.execute("UPDATE sales.orders SET " + ", ".join(f"{k} = %({k})s" for k in v) +
                     ", raw = COALESCE(raw, '{}'::jsonb) || %(raw)s, updated_at = now() WHERE id = %(id)s RETURNING "

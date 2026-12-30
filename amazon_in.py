@@ -373,7 +373,7 @@ def save_order(cur, o, items, b):
     from shopify_in import product_ids
     ext = o["AmazonOrderId"]
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("amazon-in order " + ext,))
-    cur.execute("SELECT id, raw->'shipments' AS shipments, " + ", ".join(SAVED) + """ FROM sales.orders
+    cur.execute("SELECT id, raw->'shipments' AS shipments, raw->'cancelled_here' AS cancelled_here, " + ", ".join(SAVED) + """ FROM sales.orders
                     WHERE channel_code = %s AND external_order_id = %s FOR UPDATE""", (CHANNEL, ext))
     old = cur.fetchone()
     if old is None and removed(cur, "sales.orders", "external_order_id", ext):
@@ -406,7 +406,8 @@ def save_order(cur, o, items, b):
         if old["fulfillment_status"] in ("delivered", "returned") and v["fulfillment_status"] == "fulfilled":
             v["fulfillment_status"] = old["fulfillment_status"]       # Amazon never says delivered: keep ours
         # TEST SITE (2026-12-29): marked as fulfilled on our Orders page -> Amazon's "unshipped" does not undo it
-        v["fulfillment_status"] = keep_status(old["fulfillment_status"], v["fulfillment_status"], old["shipments"])
+        v["fulfillment_status"] = keep_status(old["fulfillment_status"], v["fulfillment_status"], old["shipments"],
+                                              old["cancelled_here"])
         if v["fulfillment_status"] == "fulfilled" and not old["fulfilled_at"]:
             v["fulfilled_at"] = o.get("LastUpdateDate")
         cur.execute("UPDATE sales.orders SET " + ", ".join(f"{k} = %({k})s" for k in v) +

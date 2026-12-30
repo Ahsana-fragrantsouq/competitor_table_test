@@ -10,7 +10,8 @@ sales.order_lines, sales.payments (payment reference), crm.customers. Newest ord
 Packing slip: taken off the page 2026-12-15 (user: "remove packing slip from orders"); the files are deleted too
 (newdb.py delete_packing_slips).
 Changed here: the payment reference (Airtable has none filled in, so it is typed here) and, 2026-12-29, the shipping
-status with the button "Mark as fulfilled" (carrier + tracking number, fulfillment.py).
+status with the button "Mark as fulfilled" (carrier + tracking number, fulfillment.py); 2026-12-30: Cancel order
+(order_cancel.py).
 Copying from Airtable again keeps the payment references typed here.
 
 Who: permission crm.view = see the page, crm.edit = type a payment reference / Mark as fulfilled, crm.create = Create new order,
@@ -31,6 +32,7 @@ import psycopg2.extras
 from flask import Blueprint, g, jsonify, render_template_string, request
 
 import fulfillment
+import order_cancel
 from auth import can
 
 orders_bp = Blueprint("orders", __name__)
@@ -118,7 +120,7 @@ def find_orders(cur, q="", channel="", payment="", shipping="", page=1):
     total = cur.fetchone()["n"]
     page = min(page, max(1, -(-total // PER_PAGE)))
     cur.execute(f"""
-        SELECT o.id, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
+        SELECT o.id, o.channel_code, o.raw->'cancelled_here' AS cancelled_here, o.customer_id, o.order_number, o.external_order_id, o.shopify_order_no, o.currency, o.total, o.payment_status,
                o.fulfillment_status, o.ship_by, o.courier, o.tracking_number, o.raw->'shipments' AS shipments, ch.name AS channel,
                COALESCE(o.raw->'shopify'->'shipping_lines'->0->>'title',
                         o.raw->'amazon'->>'ShipmentServiceLevelCategory',
@@ -209,8 +211,10 @@ CRM_CSS = """
  .pbtn.off{visibility:hidden}
  .remove{background:none;border:1px solid var(--line);border-radius:8px;color:var(--red);font-size:14px;padding:6px 14px;cursor:pointer}
  .remove:hover{border-color:var(--red)}
- .foot{position:relative} .foot>.remove{position:absolute;right:0;top:8px} .foot summary{min-height:28px;padding-top:4px}
- .foot>p.cust{min-height:36px;margin:12px 90px 0 0;padding-top:4px}
+ .foot{position:relative} .foot>.btns{position:absolute;right:0;top:8px;display:flex;gap:8px}
+ .cancelorder{background:none;border:1px solid var(--line);border-radius:8px;color:var(--gold);font-size:14px;padding:6px 14px;cursor:pointer}
+ .cancelorder:hover{border-color:var(--gold)} .foot summary{min-height:28px;padding-top:4px}
+ .foot>p.cust{min-height:36px;margin:12px 210px 0 0;padding-top:4px}
  /* 2026-12-17, user (screenshot): "move to marked area" = Create new button on the right, above the first card */
  .inforow{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap} .info a.pbtn{color:#1c1b19}
 """
@@ -268,9 +272,10 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
       {% else %}{{ o.payment_reference or '-' }}{% endif %}</dd></div>
   </dl>
   """ + fulfillment.FORM_HTML + """
-  <div class="foot">
+  {% if o.cancelled_here %}<p class="cust" style="margin-top:12px">Cancelled here by {{ o.cancelled_here.by }}{% if o.cancelled_here.shopify %} - Shopify: {{ o.cancelled_here.shopify }}{% endif %}</p>{% endif %}
+  <div class="foot"><div class="btns">""" + order_cancel.BUTTON_HTML + """
   {% if can('crm.delete') %}<button type="button" class="remove" data-id="{{ o.id }}" data-name="{{ o.order_number or '(no number)' }}"
-    data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}">Remove</button>{% endif %}
+    data-total="{{ '{:,.2f}'.format(o.total) }} {{ o.currency }}">Remove</button>{% endif %}</div>
   {% if o.lines %}
   <details class="items"><summary>{{ o.pieces }} item{{ '' if o.pieces == 1 else 's' }}</summary>
     <div class="scroll"><table><tr><th>SKU</th><th>Product</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Total</th></tr>
@@ -318,7 +323,7 @@ ORDERS_HTML = """<!doctype html><html><head><title>Orders - CRM</title>
         .then(function () { b.disabled = false; });
     });
   });
-""" + fulfillment.FORM_JS + """
+""" + fulfillment.FORM_JS + order_cancel.BUTTON_JS + """
 </script>
 {% endif %}
 </div></body></html>"""

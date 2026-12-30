@@ -118,9 +118,11 @@ def remaining(lines, shipments):
     return left
 
 
-def keep_status(old, new, shipped_here):
+def keep_status(old, new, shipped_here, cancelled_here=None):
     """Shipping status after a Shopify / Amazon message. An order marked as fulfilled HERE stays so while the shop still
     says it is not (or only partly) shipped; delivered, returned, cancelled ... from the shop are used as before."""
+    if cancelled_here and new in OPEN:                 # Cancel order on our page (order_cancel.py)
+        return "cancelled"
     step = {"unfulfilled": 0, "partial": 1, "fulfilled": 2, "delivered": 3, "returned": 3}
     if active(shipped_here) and new in OPEN and step.get(old, 0) > step[new]:
         return old
@@ -146,7 +148,7 @@ CANCEL = "mutation($id: ID!) { fulfillmentCancel(id: $id) { fulfillment { id } u
 BY_HAND = "not updated (please change it in Shopify too)"
 
 
-def _ask(query, variables):
+def _ask(query, variables, scopes="read_orders and write_merchant_managed_fulfillment_orders"):
     """One Shopify question; every problem becomes a text for the user."""
     from crm_new import Wrong
     try:
@@ -157,8 +159,7 @@ def _ask(query, variables):
     if d.get("errors"):
         log(f"[FULFILL] Shopify: {d['errors']}")
         if "access denied" in str(d["errors"]).lower() or "ACCESS_DENIED" in str(d["errors"]):
-            raise Wrong("Shopify does not allow this app to fulfill orders. Add the scopes read_orders and "
-                        "write_merchant_managed_fulfillment_orders to the Shopify app. Nothing was saved.")
+            raise Wrong(f"Shopify does not allow this. Add the scopes {scopes} to the Shopify app. Nothing was saved.")
         raise Wrong("Shopify refused: " + str(d["errors"])[:150] + ". Nothing was saved here.")
     return d.get("data") or {}
 
