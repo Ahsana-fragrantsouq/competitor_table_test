@@ -54,10 +54,12 @@ def message_parts(known, s):
     from crm_new import Wrong
     if not s.get("tracking"):
         raise Wrong("There is no tracking number yet. Please add it with Edit tracking first.")
-    urls = fulfillment.carrier_urls(known, s.get("carrier"), s["tracking"])
+    if not s.get("carrier"):
+        raise Wrong("No shipping carrier is chosen for this shipment. Please click Edit tracking, choose the carrier and "
+                    "Save, then click Notify customer again.")
+    urls = fulfillment.carrier_urls(known, s["carrier"], s["tracking"])
     if not urls:
-        raise Wrong(f"{s.get('carrier') or 'This shipment'} has no tracking link. Please add it in Settings, Orders"
-                    + ("" if s.get("carrier") else " and choose the carrier with Edit tracking") + ".")
+        raise Wrong(f"{s['carrier']} has no tracking link. Please add it in Settings, Orders.")
     return ", ".join(s["tracking"]), " , ".join(dict.fromkeys(urls))
 
 
