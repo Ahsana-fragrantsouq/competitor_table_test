@@ -21,7 +21,7 @@ present in that card"). The WhatsApp bot (separate Render service whatsapp-airta
 depending airtable work directly in test site"): the bot saves there separately, until production. /newdb-leads/run does
 not write over a card that has a newer chat from the bot.
 
-Who: permission crm.view (Settings -> Role management).
+Who: permission whatsapp.view (Settings -> Role management).
 
 Where things are:
   SECTION 1  read messages -> find_messages() (search, interested products)
@@ -120,7 +120,7 @@ MESSAGES_HTML = TOP_HTML + """
   {% if q or customer is not none %}<a href="/whatsapp">Show all</a>{% endif %}</div>
 {% for m in rows %}
 <div class="card">
-  <div class="title"><a href="/customers/{{ m.customer_id }}">{{ m.customer or '(no name)' }}</a></div>
+  <div class="title">{% if can('customers.view') %}<a href="/customers/{{ m.customer_id }}">{{ m.customer or '(no name)' }}</a>{% else %}{{ m.customer or '(no name)' }}{% endif %}</div>
   {% if m.phone %}<div class="cust">{{ m.phone }}</div>{% endif %}
   <dl class="facts" style="margin-top:12px">
     <div><dt>Last communicated date</dt><dd>{{ m.last_day.strftime('%d %b %Y') if m.last_day else '-' }}</dd></div>

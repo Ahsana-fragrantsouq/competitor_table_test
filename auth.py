@@ -140,13 +140,22 @@ _table_ready = False          # set to True after the table was created / update
 # TEST SITE (2026-12-19, user: "in role management Need option to select create, edit, delete separately at access
 # management. seperate options for create ,edit ,delete ( checkbox near heading to view)"): Item Master, Bundles and
 # CRM each have View (the tick next to the heading on Role management) + Create + Edit + Delete.
-ALL_PERMISSIONS = ("competitor.view", "competitor.match", "pricing.update", "settings.pricing",
-                   "items.view", "items.create", "items.edit", "items.delete",
+# TEST SITE (2026-12-31, user: "add crm ,photo extractor and all the options that present in competitor syestem  in role
+# management"): every page of the menu has its own ticks. crm.view / create / edit / delete became orders.* + customers.* +
+# whatsapp.view, extractor.use became extractor.view / create / edit / delete (RETIRED: not used or shown any more).
+ALL_PERMISSIONS = ("competitor.view", "competitor.match", "pricing.update", "shops.view", "brandstore.view",
+                   "settings.view", "settings.pricing", "settings.automate", "settings.orders", "users.manage",
+                   "items.view", "items.create", "items.edit", "items.delete", "runs.view", "history.view",
+                   "brands.view", "brands.create", "brands.edit",
                    "bundles.view", "bundles.create", "bundles.edit", "bundles.delete",
-                   "crm.view", "crm.create", "crm.edit", "crm.delete", "crm.campaigns", "extractor.use",
-                   "purchasing.edit", "users.manage")
+                   "orders.view", "orders.create", "orders.edit", "orders.delete",
+                   "customers.view", "customers.create", "customers.edit", "customers.delete",
+                   "whatsapp.view", "crm.campaigns",
+                   "extractor.view", "extractor.create", "extractor.edit", "extractor.delete", "purchasing.edit")
+RETIRED = {"crm.view", "crm.create", "crm.edit", "crm.delete", "extractor.use"}
 # what a 'user' could do before role management (competitor.view also opened Item Master + Bundles -> their View)
-USER_TODAY = ("competitor.view", "pricing.update", "items.view", "bundles.view")
+USER_TODAY = ("competitor.view", "pricing.update", "items.view", "bundles.view", "shops.view", "brandstore.view",
+              "settings.view", "runs.view", "brands.view")
 _moved = {"ok": False}
 
 # The new ticks (2026-12-19). The first time the website starts with this code they are added to ops.permissions and
@@ -163,9 +172,34 @@ SPLIT_PERMISSIONS = [
     ("bundles.delete", "Delete bundles", ("bundles.edit",)),
     ("crm.create", "Create new orders and customers", ("crm.edit",)),
     ("crm.delete", "Remove orders and customers", ("crm.edit",)),
+    # 2026-12-31: a tick for every page of the menu (from = the permission that opened it before)
+    ("shops.view", "See the Competitors pages", ("competitor.view",)),
+    ("brandstore.view", "See the Brands Store pages", ("competitor.view",)),
+    ("settings.view", "See the Settings pages", ("competitor.view", "settings.pricing", "crm.edit")),
+    ("settings.automate", "Change Automate and automatic brands", ("settings.pricing",)),
+    ("settings.orders", "Change shipping carriers", ("crm.edit",)),
+    ("runs.view", "See Run history", ("items.view",)),
+    ("history.view", "See Change history", ("items.edit",)),
+    ("brands.view", "See the Brands page", ("items.view",)),
+    ("brands.create", "Create new brands", ("items.create",)),
+    ("brands.edit", "Refresh brands", ("items.edit",)),
+    ("orders.view", "See the Orders page", ("crm.view",)),
+    ("orders.create", "Create new orders", ("crm.create",)),
+    ("orders.edit", "Edit orders", ("crm.edit",)),
+    ("orders.delete", "Remove orders", ("crm.delete",)),
+    ("customers.view", "See the Customers pages", ("crm.view",)),
+    ("customers.create", "Create new customers", ("crm.create",)),
+    ("customers.edit", "Edit customers", ("crm.edit",)),
+    ("customers.delete", "Remove customers", ("crm.delete",)),
+    ("whatsapp.view", "See the WhatsApp messages page", ("crm.view",)),
+    ("extractor.view", "See the Photo extractor pages", ("extractor.use",)),
+    ("extractor.create", "Upload photos and save items", ("extractor.use",)),
+    ("extractor.edit", "Generate and change SKUs", ("extractor.use",)),
+    ("extractor.delete", "Delete saved items", ("extractor.use",)),
 ]
-SPLIT_DESCRIPTIONS = {"items.edit": "Edit Item Master products", "bundles.edit": "Edit bundles",
-                      "crm.edit": "Edit orders and customers"}
+SPLIT_DESCRIPTIONS = {"items.edit": "Edit Item Master products", "items.create": "Create new products, Create in website", "bundles.edit": "Edit bundles",
+                      "competitor.view": "See the Competitor table page",
+                      "settings.pricing": "Change the discount rate and brand rates"}
 _split = {"done": False}
 
 
@@ -273,23 +307,38 @@ PATH_PERMISSIONS = [
     # QA FIX D9 (2026-12-16, user: "fix D8 and D9"): these pages show our prices. Before, every login could open them
     # (e.g. a role with only the photo extractor). Several permissions = one of them is enough.
     # 2026-12-19: these pages now need their own View tick (Role management: the tick next to the heading)
+    # 2026-12-31: Run history, Change history, Brands, Competitors, Brands Store and Settings have their own ticks
+    ("GET", re.compile(r"^/item-master/history$"), "runs.view"),
+    ("GET", re.compile(r"^/history$"), "history.view"),
+    ("GET", re.compile(r"^/(item-master|settings)/brands$"), "brands.view"),
+    ("GET", re.compile(r"^/settings/(users|roles)$"), "users.manage"),
+    ("GET", re.compile(r"^/settings/(discount|automate|orders)$"), "settings.view"),
+    ("GET", re.compile(r"^/settings$"), ("settings.view", "users.manage")),
     ("GET", re.compile(r"^/item-master(/|$)"), "items.view"),
     ("GET", re.compile(r"^/bundle(/|$)"), "bundles.view"),
     ("GET", re.compile(r"^/competitor/(match-[a-z]+|load-fi|load-our-links)$"), "competitor.match"),
     ("GET", re.compile(r"^/(?!newdb)[a-z0-9-]+/(run|test|load|check)$"), "competitor.match"),   # shop downloads
     ("POST", re.compile(r"^/samawa/run$"), "competitor.match"),
-    ("GET", re.compile(r"^/(competitors|ff-catalog|samawa-catalog)$"), "competitor.view"),
-    ("GET", re.compile(r"^/extractor(/|$)"), "extractor.use"),
-    ("POST", re.compile(r"^/extractor/"), "extractor.use"),
-    ("GET", re.compile(r"^/orders$"), "crm.view"),                      # CRM -> Orders (orders.py, 2026-12-15)
+    # which tab of /competitors: checked again in competitors_page.py (the tab is not part of the path)
+    ("GET", re.compile(r"^/competitors$"), ("competitor.view", "shops.view", "brandstore.view")),
+    ("GET", re.compile(r"^/(ff-catalog|samawa-catalog)$"), "shops.view"),
+    ("GET", re.compile(r"^/extractor(/|$)"), "extractor.view"),
+    ("POST", re.compile(r"^/extractor/(extract|discard|record)$"), "extractor.create"),
+    ("POST", re.compile(r"^/extractor/admin/(update-sku|create-in-airtable)$"), "extractor.edit"),
+    ("POST", re.compile(r"^/extractor/admin/export-excel$"), "extractor.view"),
+    ("POST", re.compile(r"^/extractor/"), "extractor.delete"),
+    ("GET", re.compile(r"^/orders$"), "orders.view"),                      # CRM -> Orders (orders.py, 2026-12-15)
     # 2026-12-19: Create / Edit / Delete separately (the routes check theirs too)
-    ("POST", re.compile(r"^/(orders|customers)/new$"), "crm.create"),
-    ("POST", re.compile(r"^/(orders|customers)/remove$"), "crm.delete"),
-    ("POST", re.compile(r"^/orders/"), "crm.edit"),
-    ("GET", re.compile(r"^/(orders/(new|find)|customers/new)$"), "crm.create"),   # Create new order / customer (crm_new.py, 2026-12-17)
-    ("POST", re.compile(r"^/customers/"), "crm.edit"),
-    ("GET", re.compile(r"^/customers(/|$)"), "crm.view"),               # CRM -> Customers (customers.py, 2026-12-15)
-    ("GET", re.compile(r"^/whatsapp$"), "crm.view"),                    # CRM -> WhatsApp messages (whatsapp.py, 2026-12-17)
+    ("POST", re.compile(r"^/orders/new$"), "orders.create"),
+    ("POST", re.compile(r"^/customers/new$"), "customers.create"),
+    ("POST", re.compile(r"^/orders/remove$"), "orders.delete"),
+    ("POST", re.compile(r"^/customers/remove$"), "customers.delete"),
+    ("POST", re.compile(r"^/orders/"), "orders.edit"),
+    ("GET", re.compile(r"^/orders/(new|find)$"), "orders.create"),
+    ("GET", re.compile(r"^/customers/new$"), "customers.create"),   # Create new order / customer (crm_new.py, 2026-12-17)
+    ("POST", re.compile(r"^/customers/"), "customers.edit"),
+    ("GET", re.compile(r"^/customers(/|$)"), "customers.view"),               # CRM -> Customers (customers.py, 2026-12-15)
+    ("GET", re.compile(r"^/whatsapp$"), "whatsapp.view"),                    # CRM -> WhatsApp messages (whatsapp.py, 2026-12-17)
 ]
 
 
@@ -318,9 +367,20 @@ NO_RIGHT_HTML = """<!doctype html><html><head><title>Not allowed</title>
 
 def no_right_page():
     """'Not allowed' page with links only to pages this role can open (QA FIX D9)."""
-    links = [("/item-master", "Item Master"), ("/extractor/", "Photo extractor"), ("/orders", "Orders")]
-    return NO_RIGHT_HTML.replace("@@LINKS@@", "".join(
-        f'<a href="{u}">{name}</a> &middot; ' for u, name in links if allowed(needed_permission("GET", u))))
+    # 2026-12-31: every page has its own tick -> all of them are offered here
+    from competitors_page import shop_tab_permission, SOURCES                  # here = no import loop
+    links, seen = [], set()
+    for s in SOURCES:                                       # Competitor table, first competitor, first brands store
+        need = shop_tab_permission(s)
+        if need not in seen and can(need):
+            links.append((f"/competitors?tab={s['key']}", {"competitor.view": "Competitor table", "shops.view": "Competitors",
+                                                           "brandstore.view": "Brands Store"}[need]))
+        seen.add(need)
+    pages = [("/item-master", "Item Master"), ("/item-master/brands", "Brands"), ("/item-master/history", "Run history"),
+             ("/history", "Change history"), ("/bundle", "Bundles"), ("/orders", "Orders"), ("/customers", "Customers"),
+             ("/whatsapp", "WhatsApp messages"), ("/extractor/", "Photo extractor"), ("/settings", "Settings")]
+    links += [(u, name) for u, name in pages if allowed(needed_permission("GET", u))]
+    return NO_RIGHT_HTML.replace("@@LINKS@@", "".join(f'<a href="{u}">{name}</a> &middot; ' for u, name in links))
 
 
 def users_db():

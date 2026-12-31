@@ -257,7 +257,7 @@ def create_brand(conn, name, prefix, user):
 @brand_sku_bp.post("/brand-sku/create")
 def brand_sku_create():
     """Item Master -> Brands -> Create new (admins). Body: {brand, sku_prefix} (empty prefix = first 3 letters of the name)."""
-    if not can("items.create"):                    # 2026-12-19, user: "seperate options for create ,edit ,delete"
+    if not can("brands.create"):                    # 2026-12-19, user: "seperate options for create ,edit ,delete"
         log(f"[BRAND-SKU] Create refused: {g.get('user')} is not an admin")
         return jsonify({"ok": False, "error": "Your role does not allow this."}), 403
     body = request.get_json(silent=True) or {}
@@ -448,7 +448,7 @@ def brand_sku_prefix():
 @brand_sku_bp.get("/brand-sku/prefix/status")
 def brand_sku_prefix_status():
     """Shopify part of the last SKU prefix change."""
-    if not can("items.view"):
+    if not can("brands.view"):
         return jsonify({"error": "Your role does not allow this."}), 403
     return jsonify(_rename)
 

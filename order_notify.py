@@ -17,7 +17,7 @@ Where: a switch in the Mark as fulfilled form (as in Shopify) and a button on ev
 
 Render -> Environment: MSG91_AUTHKEY, MSG91_NUMBER (our WhatsApp number in MSG91), MSG91_NAMESPACE (of the template),
 MSG91_SHIPPED_TEMPLATE (its name, default order_shipped), MSG91_LANG (default en), WHATSAPP_TEST_NUMBER (test site).
-Kept in the shipment (sales.orders raw -> 'shipments' -> 'notified') + crm.messages + Change history. Who: crm.edit.
+Kept in the shipment (sales.orders raw -> 'shipments' -> 'notified') + crm.messages + Change history. Who: orders.edit.
 """
 import os
 import re
@@ -164,7 +164,7 @@ def notify(cur, b):
 @order_notify_bp.post("/orders/notify")
 def order_notify():
     from crm_new import save                     # permission check, database, error texts of the CRM forms
-    return save(notify, "crm.edit")
+    return save(notify, "orders.edit")
 
 
 # ============================================================ SECTION 4: the button (html in fulfillment.py FORM_HTML)

@@ -336,7 +336,7 @@ def _show(v):
 @audit_bp.route("/history")
 def history_page():
     """All recorded changes, newest first. Admins only."""
-    if not __import__("auth").can("items.edit"):   # role management (2026-12-11): was "admins only"
+    if not __import__("auth").can("history.view"):   # role management (2026-12-11): was "admins only"
         log(f"[AUDIT] page refused: {g.get('user')} is not an admin")
         return redirect("/competitors")
     import competitors_page                                  # here = no import loop
