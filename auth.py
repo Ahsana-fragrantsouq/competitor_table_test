@@ -365,8 +365,8 @@ NO_RIGHT_HTML = """<!doctype html><html><head><title>Not allowed</title>
 <p>@@LINKS@@<a href="/logout">Log out</a></p></div></body></html>"""
 
 
-def no_right_page():
-    """'Not allowed' page with links only to pages this role can open (QA FIX D9)."""
+def my_pages():
+    """[(link, name)] of the pages this role can open, in the order of the menu."""
     # 2026-12-31: every page has its own tick -> all of them are offered here
     from competitors_page import shop_tab_permission, SOURCES                  # here = no import loop
     links, seen = [], set()
@@ -379,7 +379,12 @@ def no_right_page():
     pages = [("/item-master", "Item Master"), ("/item-master/brands", "Brands"), ("/item-master/history", "Run history"),
              ("/history", "Change history"), ("/bundle", "Bundles"), ("/orders", "Orders"), ("/customers", "Customers"),
              ("/whatsapp", "WhatsApp messages"), ("/extractor/", "Photo extractor"), ("/settings", "Settings")]
-    links += [(u, name) for u, name in pages if allowed(needed_permission("GET", u))]
+    return links + [(u, name) for u, name in pages if allowed(needed_permission("GET", u))]
+
+
+def no_right_page():
+    """'Not allowed' page with links only to pages this role can open (QA FIX D9)."""
+    links = my_pages()
     return NO_RIGHT_HTML.replace("@@LINKS@@", "".join(f'<a href="{u}">{name}</a> &middot; ' for u, name in links))
 
 
@@ -706,6 +711,14 @@ def init_auth(app):
         if g.user:
             if request.method == "POST":
                 auth_log(f"[AUTH] {g.user} -> {request.method} {request.path}")   # who changed what
+            # QA FIX F2 (2026-12-31, user: "fix the landing page"): log in opens /competitors (the Competitor table). A role
+            # without that page saw "Not allowed" first; now it goes to the first page it may open (e.g. Orders).
+            if (request.method == "GET" and request.path == "/competitors" and "tab" not in request.args
+                    and not can("competitor.view")):
+                mine = my_pages()
+                if mine:
+                    auth_log(f"[ROLES] {g.user} ({g.role}) has no Competitor table -> first page {mine[0][0]}")
+                    return redirect(mine[0][0])
             need = needed_permission(request.method, request.path)      # role management (2026-12-11)
             if not allowed(need):
                 auth_log(f"[ROLES] Refused: {g.user} ({g.role}) has no '{need}' for {request.method} {request.path}")
