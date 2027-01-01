@@ -40,6 +40,10 @@ CREATE = """mutation($o: OrderCreateOrderInput!, $p: OrderCreateOptionsInput) { 
   order { """ + ORDER + " } userErrors { field message } } }"
 
 
+WHO = "query($i: CustomerIdentifierInput!) { customerByIdentifier(identifier: $i) { id } }"
+ADD = "mutation($c: CustomerInput!) { customerCreate(input: $c) { customer { id } userErrors { field message } } }"
+
+
 def log(*a):
     """Print to the Render log (lines start with [TO-SHOPIFY]). Never the customer's details."""
     print(*a, flush=True)
@@ -77,6 +81,30 @@ def variant(sku, qty):
     return v["id"]
 
 
+def shop_customer(cur, cid, c, name):
+    """Shopify's id of our customer: known from an order before, or the same phone or mail id, else added there. None = no
+    phone and no mail id. (2027-01-01: orderCreate itself cannot find or add a customer by phone.)"""
+    from crm_new import Wrong
+    cur.execute("SELECT external_id FROM crm.customer_identities WHERE channel_code = 'web_uae' AND customer_id = %s", (cid,))
+    tries = [{"id": "gid://shopify/Customer/" + r["external_id"]} for r in cur.fetchall() if (r["external_id"] or "").isdigit()]
+    tries += [{k: v} for k, v in (("phoneNumber", c["phone"]), ("emailAddress", c["email"])) if v]
+    for t in tries:
+        found = fulfillment._ask(WHO, {"i": t}, SCOPES).get("customerByIdentifier")
+        if found:
+            return found["id"]
+    who = {k: c[k] for k in ("phone", "email") if c[k]}
+    if not who:
+        return None
+    a = fulfillment._ask(ADD, {"c": {**name, **who}}, SCOPES).get("customerCreate") or {}
+    if a.get("userErrors") or not a.get("customer"):
+        why = "; ".join(e["message"] for e in a.get("userErrors") or [])
+        log(f"[TO-SHOPIFY] customer {cid} refused: {why[:300]}")
+        raise Wrong(f"Shopify does not accept this customer: {why[:200] or 'no reason given'}. Please check the contact number and "
+                    "mail id of the customer. Nothing was saved.")
+    log(f"[TO-SHOPIFY] customer {cid} added in {shopify_create.SHOP}")
+    return a["customer"]["id"]
+
+
 def people(cur, cid):
     """(customer, address) for Shopify of our customer; None = not known."""
     if not cid:
@@ -86,8 +114,8 @@ def people(cur, cid):
     c = cur.fetchone()
     first, _, last = " ".join((c["name"] or "").split()).partition(" ")
     name = {k: v for k, v in (("firstName", first), ("lastName", last)) if v}
-    who = {k: v for k, v in (("email", c["email"]), ("phone", c["phone"])) if v}
-    customer = {"toUpsert": {**who, **name}} if who else None
+    sid = shop_customer(cur, cid, c, name)
+    customer = {"toAssociate": {"id": sid}} if sid else None
     if not (c["address_line"] or c["city"]):
         return customer, None
     country = (c["country_code"] or "").strip().upper() or ("AE" if (c["phone"] or "").startswith("+971") else None)
@@ -107,7 +135,6 @@ def find_made(key):
 
 def build(cur, key, cid, lines, ship_charge, total, pay):
     """What is sent to Shopify. lines = [(sku, qty, price)]"""
-    customer, address = people(cur, cid)
     tax = (total * VAT / (1 + VAT)).quantize(Decimal("0.01"), ROUND_HALF_UP)
     o = {"sourceIdentifier": key, "currency": "AED", "taxesIncluded": True,
          "financialStatus": "PAID" if pay == "paid" else "PENDING",
@@ -119,6 +146,7 @@ def build(cur, key, cid, lines, ship_charge, total, pay):
         o["shippingLines"] = [{"title": "Shipping", "priceSet": aed(ship_charge)}]
     if pay == "paid" and total:
         o["transactions"] = [{"kind": "SALE", "status": "SUCCESS", "gateway": "manual", "amountSet": aed(total)}]
+    customer, address = people(cur, cid)        # last: a product problem must not leave a new customer in Shopify
     if customer:
         o["customer"] = customer
     if address:
